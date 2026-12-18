@@ -13,11 +13,19 @@
 (2) Ivy   ──doc URL + action items──► Layla
 (3) Layla ──action items + doc URL──► Milo
 (4) Milo  ──ticket summary──────────► Layla
-(5) Layla ──tickets + doc URL───────► Dex ∥ Vera  (parallel)
-(6) Dex ∥ Vera ──status─────────────► Layla → COMPLETE
+(5) Layla ──tickets + doc URL───────► Dex ∥ Vera  (parallel, COMPOSE ONLY)
+(5b) Layla ──every email + Slack msg─► OPERATOR   (approve / reject each item)
+(5c) Layla (code) ──approved items only──► Gmail / Slack
+(6) delivery status ────────────────► Layla → close
 ```
 
 No agent calls another directly. Peer-to-peer handoff is a bug.
+
+**Nothing leaves the building without the operator's approval.** Dex only creates
+Gmail drafts and Vera only composes Slack messages — neither holds a tool that sends.
+The graph then re-reads every draft from Gmail, blocks anything not addressed to a
+confirmed recipient or channel, and pauses. The operator approves or rejects each
+email and each Slack message; code sends only the approved ones.
 
 Between (2) and (3) sits **step 2b** — Layla's own work, no dispatch and no handoff:
 resolve every spoken name against the meeting's attendee list. See
@@ -41,7 +49,8 @@ Types and validation: `skills/layla/state_management/references/state_schema.md`
 | `ticket_summary` | step 4 | step 5 | Both Dex and Vera |
 | `milo_status` | step 4 | step-5 gate, close | `HELD` / `FAILED` may carry no summary |
 | `recipients` / `channels` | pre-step-5 | step 5 | Confirmed, never inferred |
-| `dex_status` / `vera_status` | step 6 | close | |
+| `outbox` / `approvals` | step 5b | step 5c, close | Built by code; the operator's per-item decision |
+| `dex_status` / `vera_status` | step 5c | close | Final delivery status |
 
 ---
 
@@ -58,6 +67,7 @@ Types and validation: `skills/layla/state_management/references/state_schema.md`
 | C7 | Ambiguous Jira project → hold and ask user. Never guess. |
 | C8 | Checkpoint after every hop. Crash at step 4 resumes at step 4; a step-2 checkpoint always re-runs 2b. |
 | C9 | Confirm recipients, channels, and `doc_sharing` before triggering step 5. |
+| C10 | Never send or post anything the operator did not approve item by item. Rejecting is a decision, not a failure. |
 
 ---
 
@@ -69,10 +79,11 @@ Status is `COMPLETE` only when **all four** hold:
 |---|---|---|
 | S1 | Ivy | Returned a valid `doc_url` |
 | S2 | Milo | Returned ≥1 ticket key **or** explicitly confirmed zero action items |
-| S3 | Dex | Reported `SENT` or `DRAFT` with approval pending |
-| S4 | Vera | Reported overall `SENT` — every confirmed channel posted |
+| S3 | Dex | Final `SENT` (every approved email sent) or `DRAFT` (operator approved none) |
+| S4 | Vera | Final `SENT` (every approved message posted) or `SKIPPED` (operator approved none) |
 
-Vera `PARTIAL` or Dex `FAILED` makes the workflow `PARTIAL`, never `COMPLETE`.
+An approved item that fails to send makes the workflow `PARTIAL` (or `FAILED` when
+nothing went out at all), never `COMPLETE`.
 
 ---
 

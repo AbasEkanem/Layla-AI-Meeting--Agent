@@ -42,11 +42,29 @@ def _agents(milo_overall="COMPLETE"):
         "milo": FakeAgent({"ticket_summary": {"project_key": "P", "board_url": "u",
             "tickets": [{"key": "P-1", "url": "https://j/P-1"}], "unassigned_count": 0,
             "status": milo_overall}, "milo_overall": milo_overall, "created": ["P-1"]}),
-        "dex": FakeAgent({"overall": "SENT",
-            "per_target": [{"target": "sarah@acme.com", "status": "sent", "url": "m1"}]}),
-        "vera": FakeAgent({"overall": "SENT",
-            "per_target": [{"target": "#eng", "status": "sent", "url": "t1"}]}),
+        "dex": FakeAgent({"overall": "DRAFT",
+            "drafts": [{"draft_id": "d1", "to": "sarah@acme.com", "subject": "Recap"}]}),
+        "vera": FakeAgent({"overall": "READY",
+            "messages": [{"target": "#eng", "kind": "channel", "text": "Standup recap"}]}),
     }
+
+
+class FakeTransport:
+    """No network: Dex's draft reads back as addressed to the confirmed recipient."""
+
+    def __init__(self):
+        self.sent, self.posted = [], []
+
+    def read_email(self, draft_id):
+        return {"to": ["sarah@acme.com"], "cc": [], "bcc": [], "subject": "Recap", "body": "b"}
+
+    def send_email(self, draft_id):
+        self.sent.append(draft_id)
+        return "m1"
+
+    def post_slack(self, item):
+        self.posted.append(item["target"])
+        return "t1"
 
 
 def _live_initial():
@@ -90,7 +108,8 @@ def test_capture_interrupts_then_resume_runs_pipeline(monkeypatch):
 
     monkeypatch.setattr(capture_pkg, "dispatch_bot", fake_dispatch)
     agents = _agents()
-    graph = build_graph(agents, checkpointer=InMemorySaver(), store=InMemoryStore())
+    graph = build_graph(agents, checkpointer=InMemorySaver(), store=InMemoryStore(),
+                        transport=FakeTransport())
     config = {"configurable": {"thread_id": "cap1", "user_id": "operator"}}
     transcript = {"text": "Sarah will audit API limits", "source": "deepgram",
                   "segments": [{"segment_id": "s0", "text": "audit"}]}
@@ -101,7 +120,10 @@ def test_capture_interrupts_then_resume_runs_pipeline(monkeypatch):
         assert vals and vals[0]["type"] == "capture_waiting"
         assert vals[0]["bot_id"] == "bot-1"
         assert agents["ivy"].seen is None  # paused before Ivy
-        await _drain(graph, Command(resume=transcript), config)
+        second = await _drain(graph, Command(resume=transcript), config)
+        vals = _interrupt_values(second)
+        assert vals and vals[0]["type"] == "approval_required"  # pipeline ran to the pause
+        await _drain(graph, Command(resume={"approved": ["email:d1", "slack:0"]}), config)
         return (await graph.aget_state(config)).values
 
     final = asyncio.run(scenario())
@@ -113,7 +135,8 @@ def test_capture_interrupts_then_resume_runs_pipeline(monkeypatch):
 
 def test_poller_resumes_completed_bot_and_leaves(monkeypatch):
     """A pending capture whose bot has finished: the poller fetches the transcript,
-    resumes the thread to completion, tells the bot to leave, and clears the record."""
+    resumes the thread up to the operator-approval pause (nothing sent), tells the
+    bot to leave, and clears the record."""
     monkeypatch.setattr(capture_pkg, "dispatch_bot", lambda uri, bot_name=None: "bot-7")
     monkeypatch.setattr(capture_pkg, "get_bot",
                         lambda bid: {"state": "ended", "transcription_state": "complete"})
@@ -124,7 +147,8 @@ def test_poller_resumes_completed_bot_and_leaves(monkeypatch):
 
     agents = _agents()
     store = InMemoryStore()
-    graph = build_graph(agents, checkpointer=InMemorySaver(), store=store)
+    transport = FakeTransport()
+    graph = build_graph(agents, checkpointer=InMemorySaver(), store=store, transport=transport)
     config = {"configurable": {"thread_id": "cap2", "user_id": "operator"}}
 
     async def scenario():
@@ -132,15 +156,16 @@ def test_poller_resumes_completed_bot_and_leaves(monkeypatch):
         rec = await store.aget(PENDING_CAPTURES_NS, "cap2")
         assert rec is not None and rec.value["bot_id"] == "bot-7"
         await capture_poller.poll_once(graph, store)
-        final = (await graph.aget_state(config)).values
+        snap = await graph.aget_state(config)
         gone = await store.aget(PENDING_CAPTURES_NS, "cap2")
-        return final, gone
+        return snap, gone
 
-    final, gone = asyncio.run(scenario())
+    snap, gone = asyncio.run(scenario())
     assert left == ["bot-7"]
     assert gone is None
-    assert final["transcript"]["text"] == "done"
-    assert final["workflow_status"] == "COMPLETE"
+    assert snap.values["transcript"]["text"] == "done"
+    assert snap.next == ("approval",)          # headless run waits for the operator
+    assert transport.sent == [] and transport.posted == []
 
 
 def test_poller_drops_stale_record_without_polling(monkeypatch):
@@ -151,7 +176,8 @@ def test_poller_drops_stale_record_without_polling(monkeypatch):
                         lambda bid: polled.append(bid) or {"transcription_state": "complete"})
     monkeypatch.setattr(capture_pkg, "leave_bot", lambda bid: None)
     store = InMemoryStore()
-    graph = build_graph(_agents(), checkpointer=InMemorySaver(), store=store)
+    graph = build_graph(_agents(), checkpointer=InMemorySaver(), store=store,
+                        transport=FakeTransport())
 
     async def scenario():
         await store.aput(PENDING_CAPTURES_NS, "ghost",
@@ -175,7 +201,8 @@ def test_poller_times_out_and_fails(monkeypatch):
 
     agents = _agents()
     store = InMemoryStore()
-    graph = build_graph(agents, checkpointer=InMemorySaver(), store=store)
+    graph = build_graph(agents, checkpointer=InMemorySaver(), store=store,
+                        transport=FakeTransport())
     config = {"configurable": {"thread_id": "cap4", "user_id": "operator"}}
 
     async def scenario():

@@ -68,7 +68,7 @@ const STAGES: StageMeta[] = [
   {
     id: "dispatch",
     label: "Dispatch",
-    sub: "Auto Fan-out",
+    sub: "Pre-checks",
     agent: "Core",
     icon: () => (
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -79,9 +79,33 @@ const STAGES: StageMeta[] = [
   },
   {
     id: "fanout",
-    label: "Fanout Dispatch",
-    sub: "Slack & Email",
+    label: "Compose",
+    sub: "Drafts only",
     agent: "Dex & Vera",
+    icon: () => (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <line x1="22" x2="11" y1="2" y2="13" />
+        <polygon points="22 2 15 22 11 13 2 9 22 2" />
+      </svg>
+    ),
+  },
+  {
+    id: "approval",
+    label: "Your Approval",
+    sub: "Each email & post",
+    agent: "You",
+    icon: () => (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M9 11l3 3L22 4" />
+        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+      </svg>
+    ),
+  },
+  {
+    id: "deliver",
+    label: "Send",
+    sub: "Approved only",
+    agent: "Core",
     icon: () => (
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <line x1="22" x2="11" y1="2" y2="13" />
@@ -106,9 +130,9 @@ const STAGES: StageMeta[] = [
 const STATUS_TEXT: Record<StepStatus, string> = {
   pending: "Pending",
   active: "In progress…",
-  waiting: "Awaiting call",
+  waiting: "Waiting",
   done: "Completed",
-  held: "Needs approval",
+  held: "Held",
   failed: "Failed",
 };
 

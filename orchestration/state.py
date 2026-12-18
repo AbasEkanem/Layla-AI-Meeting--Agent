@@ -15,8 +15,10 @@ from typing import Annotated, Any, Literal, TypedDict
 
 # -- Status enums --------------------------------------------------------------
 MiloOverall = Literal["COMPLETE", "PARTIAL", "HELD", "FAILED"]
-DexOverall = Literal["SENT", "DRAFT", "FAILED"]
-VeraOverall = Literal["SENT", "PARTIAL", "FAILED"]
+# Final (post-delivery) statuses. DRAFT = the operator approved no email, so the
+# drafts stay in Gmail unsent; SKIPPED = the operator approved no Slack message.
+DexOverall = Literal["SENT", "PARTIAL", "DRAFT", "FAILED"]
+VeraOverall = Literal["SENT", "PARTIAL", "SKIPPED", "FAILED"]
 WorkflowStatus = Literal["COMPLETE", "PARTIAL", "FAILED"]
 DocSharing = Literal["restricted", "domain", "anyone_with_link"]
 RosterSource = Literal["calendar_invite", "bot_display_names"]
@@ -138,7 +140,9 @@ class Channel(TypedDict, total=False):
 
 class PerTarget(TypedDict, total=False):
     target: str
-    status: Literal["sent", "failed"]
+    # drafted/ready = composed, awaiting approval; rejected = operator said no;
+    # blocked = code refused it (not a confirmed destination); sent/failed = delivery.
+    status: Literal["drafted", "ready", "sent", "failed", "rejected", "blocked"]
     url: str | None
     error: str | None
 
@@ -146,6 +150,44 @@ class PerTarget(TypedDict, total=False):
 class AgentStatus(TypedDict, total=False):
     overall: str
     per_target: list[PerTarget]
+
+
+# -- Step 5 compose -> approval -> deliver -------------------------------------
+class OutboxItem(TypedDict, total=False):
+    """One outgoing item shown to the operator for approval. Built by CODE
+    (nodes.prepare_outbox): email previews are re-read from Gmail, never taken
+    from a model's report, so the operator approves exactly what would be sent."""
+    id: str                       # "email:<draft_id>" | "slack:<n>"
+    kind: Literal["email", "slack"]
+    target: str                   # email To address, or Slack "#channel" / "@user"
+    # email
+    draft_id: str
+    to: list[str]
+    cc: list[str]
+    bcc: list[str]
+    subject: str
+    body: str
+    external: bool                # any address outside the organiser's domain
+    # slack
+    slack_kind: Literal["channel", "dm"]
+    text: str
+    blocks: str
+    slack_user_id: str | None
+    thread_replies: list[dict]
+    # verdict from code: a blocked item can never be approved or delivered
+    blocked_reason: str | None
+
+
+class Outbox(TypedDict, total=False):
+    items: list[OutboxItem]
+    doc_url: str
+    doc_sharing: str
+    required_doc_sharing: str     # what the destinations need to open the doc
+
+
+class Approvals(TypedDict, total=False):
+    approved: list[str]           # OutboxItem ids
+    rejected: list[str]
 
 
 class IdempotencyKeys(TypedDict, total=False):
@@ -186,6 +228,11 @@ class LaylaState(TypedDict, total=False):
     # step 6 - close
     dex_status: AgentStatus
     vera_status: AgentStatus
+    # step 5 - compose results (pre-approval), the outbox, and the operator decision
+    email_drafts: list[dict]
+    slack_messages: list[dict]
+    outbox: Outbox
+    approvals: Approvals
     workflow_status: WorkflowStatus
     report: str
     # orchestration bookkeeping

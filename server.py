@@ -5,12 +5,16 @@ this module replaces it. It owns graph persistence for the whole PROCESS (a
 lifespan opens the async checkpointer + store ONCE and compiles the graph onto
 `app.state`).
 
-One SSE endpoint (POST /run, phase=start): it streams the graph from the seed
-fixture (or a live-meeting join) straight through to completion. There is NO
-approval gate — the `dispatch` router fires Dex ∥ Vera automatically once Milo has
-completed and destinations exist — so a run completes in a single request. A live
-meeting still pauses at the capture interrupt; the background poller resumes that
-thread on its own and the console follows it via GET /status.
+One SSE endpoint, POST /run:
+  * phase=start  — streams the graph from the seed fixture (or a live-meeting join)
+    until it PAUSES at the approval interrupt: Dex and Vera have only composed
+    (Gmail drafts, Slack messages) and nothing has been sent. The stream emits an
+    `approval_required` event listing every outgoing item.
+  * phase=resume — carries the operator's per-item decision ({approved: [ids]});
+    the graph's `deliver` node sends ONLY those items, then the run closes.
+A live meeting also pauses at the capture interrupt; the background poller resumes
+that thread on its own and the console follows it via GET /status (which reports
+`awaiting_approval` once the run reaches the approval pause).
 
 Two read-only endpoints serve the console's transcript history: GET /runs lists
 past threads from the checkpointer, GET /transcript returns one thread's transcript.
@@ -52,6 +56,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from langgraph.types import Command
 from sse_starlette import EventSourceResponse
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
 
@@ -209,20 +214,24 @@ _STEP_OF = {
     "dispatch": "dispatch",
     "dex": "fanout",
     "vera": "fanout",
+    "prepare_outbox": "approval",
+    "approval": "approval",
+    "deliver": "deliver",
     "close": "close",
 }
 
 async def stream_run(graph, inp, config):
     """Drive one `astream` pass and yield RunEvent dicts (the frontend's union).
 
-    Called once per run. Node task-starts become `step`/active, node updates become
-    the typed data event + `step`/done, a live-capture `__interrupt__` chunk becomes
-    `step capture held` + a `capture_waiting` event (the run is resumed later by the
-    background poller), and a completed run ends with `done`. Any exception is
-    surfaced as an `error` event rather than tearing the stream down uncaught.
-
-    There is no approval gate anymore: the `dispatch` router fires Dex ∥ Vera
-    automatically, so a start stream runs straight through to `done`."""
+    Called for a start pass and again for each resume pass. Node task-starts become
+    `step`/active, node updates become the typed data event + `step`/done, and a
+    completed run ends with `done`. Interrupts end the pass without `done`:
+      * capture  -> `step capture waiting` + `capture_waiting` (the background
+        poller resumes the run when the meeting ends);
+      * approval -> `step approval waiting` + `approval_required` with every
+        outgoing item (nothing has been sent; POST /run phase=resume continues).
+    Any exception is surfaced as an `error` event rather than tearing the stream
+    down uncaught."""
     dispatch_done = False  # emitted dispatch/done once the router has run
     awaiting = False       # the run paused at the live-capture interrupt; do not emit `done`
     final_status = None
@@ -244,16 +253,18 @@ async def stream_run(graph, inp, config):
             if "__interrupt__" in data:
                 intr = data["__interrupt__"][0].value
                 awaiting = True
+                if isinstance(intr, dict) and intr.get("type") == "approval_required":
+                    # Dex ∥ Vera composed; NOTHING has been sent. The operator
+                    # approves item by item, then POST /run phase=resume delivers.
+                    yield {"type": "step", "step": "approval", "status": "waiting"}
+                    yield {**intr, "type": "approval_required"}
+                    continue
                 # The capture node interrupts on a LIVE meeting: the bot has been
                 # dispatched and the run is parked until the background poller resumes
-                # it with the transcript. This is the ONLY interrupt left — there is no
-                # approval gate — so anything else is worth logging and ending on.
-                if isinstance(intr, dict) and intr.get("type") == "capture_waiting":
-                    yield {"type": "step", "step": "capture", "status": "held"}
-                    yield {"type": "capture_waiting", "bot_id": intr.get("bot_id")}
-                    continue
-                yield {"type": "step", "step": "capture", "status": "held"}
-                yield {"type": "capture_waiting", "bot_id": None}
+                # it with the transcript.
+                bot_id = intr.get("bot_id") if isinstance(intr, dict) else None
+                yield {"type": "step", "step": "capture", "status": "waiting"}
+                yield {"type": "capture_waiting", "bot_id": bot_id}
                 continue
 
             for node, upd in data.items():
@@ -272,9 +283,14 @@ async def stream_run(graph, inp, config):
                         "ticket_summary": upd.get("ticket_summary", {}),
                         "milo_overall": (upd.get("milo_status") or {}).get("overall"),
                     }
-                elif node == "dex":
+                elif node == "dex":            # compose result: drafts, nothing sent
                     yield {"type": "dex", "result": upd.get("dex_status", {})}
-                elif node == "vera":
+                elif node == "vera":           # compose result: messages, nothing posted
+                    yield {"type": "vera", "result": upd.get("vera_status", {})}
+                elif node == "approval":
+                    yield {"type": "approval_decided", **(upd.get("approvals") or {})}
+                elif node == "deliver":        # final delivery statuses
+                    yield {"type": "dex", "result": upd.get("dex_status", {})}
                     yield {"type": "vera", "result": upd.get("vera_status", {})}
                 elif node == "close":
                     final_status = upd.get("workflow_status")
@@ -284,7 +300,9 @@ async def stream_run(graph, inp, config):
                         "workflow_status": final_status,
                     }
                 step = _STEP_OF.get(node)
-                if step and node != "dispatch":
+                # dispatch is closed out above; prepare_outbox only OPENS the
+                # approval step (the approval node itself marks it done).
+                if step and node not in ("dispatch", "prepare_outbox"):
                     yield {"type": "step", "step": step, "status": "done"}
 
         if not awaiting and final_status is not None:
@@ -432,11 +450,10 @@ async def stream_direct_reply(model, msgs, *, max_attempts: int = 2):
 def _status_from_snapshot(snap) -> dict:
     """Derive the console-facing run status from a graph StateSnapshot (read-only).
 
-    `phase` is capture_waiting (parked at the live-capture interrupt) / running (a
-    node is still queued) / done. There is no approval gate, so `awaiting_approval`
-    can no longer occur; the `gate` key is kept (always None) only so older clients
-    reading the field do not break. Kept pure so it is unit-testable without
-    booting the app."""
+    `phase` is capture_waiting (parked at the live-capture interrupt) /
+    awaiting_approval (parked at the approval interrupt; `approval` carries the
+    outgoing items) / running (a node is still queued) / done. Kept pure so it is
+    unit-testable without booting the app."""
     values = dict(getattr(snap, "values", None) or {})
     nxt = list(getattr(snap, "next", None) or ())
     pending = None
@@ -444,8 +461,12 @@ def _status_from_snapshot(snap) -> dict:
         for intr in (getattr(task, "interrupts", None) or ()):
             pending = getattr(intr, "value", None)
 
+    approval = None
     if isinstance(pending, dict) and pending.get("type") == "capture_waiting":
         phase = "capture_waiting"
+    elif isinstance(pending, dict) and pending.get("type") == "approval_required":
+        phase = "awaiting_approval"
+        approval = pending
     elif not nxt:
         phase = "done"
     else:
@@ -463,7 +484,8 @@ def _status_from_snapshot(snap) -> dict:
         "dex_status": values.get("dex_status"),
         "vera_status": values.get("vera_status"),
         "report": values.get("report", ""),
-        "gate": None,
+        "approval": approval,
+        "approvals": values.get("approvals"),
     }
 
 
@@ -584,15 +606,19 @@ def make_app(graph_factory=None):
                 raise HTTPException(status_code=400, detail="meeting_url must be a full meeting link (https://…)")
             inp = await asyncio.to_thread(standup_state, meeting_url) if meeting_url else seed_state()
         elif phase == "resume":
-            # There is no approval gate anymore — the dispatch router fires Dex ∥ Vera
-            # automatically and the run completes on its own, so there is nothing to
-            # approve. Rejected rather than silently accepted so an old client (or a
-            # stale bookmark) learns runs are no longer resumable this way.
-            raise HTTPException(
-                status_code=410,
-                detail="runs no longer hold for approval; they dispatch and complete "
-                       "automatically. Start a new run instead.",
-            )
+            # The operator's per-item decision at the approval pause. Only a thread
+            # actually parked there can be resumed this way (409 otherwise), and only
+            # a list of item ids is accepted - nodes.approval ignores unknown/blocked
+            # ids and rejects every item not listed, so a bad body sends nothing.
+            snap = await graph.aget_state(config)
+            if _status_from_snapshot(snap)["phase"] != "awaiting_approval":
+                raise HTTPException(status_code=409, detail="this run is not awaiting approval")
+            decision = body.get("decision") or {}
+            approved = decision.get("approved") if isinstance(decision, dict) else None
+            if not isinstance(approved, list) or not all(isinstance(x, str) for x in approved):
+                raise HTTPException(status_code=400,
+                                    detail="decision.approved must be a list of item ids")
+            inp = Command(resume={"approved": approved})
         else:
             raise HTTPException(status_code=400, detail="phase must be 'start' or 'resume'")
 
@@ -613,11 +639,11 @@ def make_app(graph_factory=None):
 
         Reports the thread's `phase`:
           * capture_waiting   — parked at the capture interrupt (bot in the meeting)
-          * awaiting_approval — parked at the gate (+ the gate `decision` payload)
+          * awaiting_approval — parked at the approval pause (+ the `approval` items)
           * running           — mid-flight (a node is queued)
           * done              — finished (see workflow_status)
-        plus the results gathered so far, so the UI can render progress and, at the gate,
-        offer approve → POST /run (phase=resume)."""
+        plus the results gathered so far, so the UI can render progress and, at the
+        approval pause, offer per-item approval → POST /run (phase=resume)."""
         graph = request.app.state.graph
         config = {"configurable": {"thread_id": thread_id, "user_id": "operator"}}
         return _status_from_snapshot(await graph.aget_state(config))

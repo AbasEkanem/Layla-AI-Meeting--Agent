@@ -3,8 +3,11 @@
  *
  * Forwards the operator's start request to the Python graph and pipes the graph's
  * own Server-Sent-Events back to the browser unchanged — the same `RunEvent` frames
- * Console.tsx parses. There is no approval gate anymore, so a run is a SINGLE
- * request that streams straight through to `done`; the `resume` phase is gone.
+ * Console.tsx parses. Two phases:
+ *   - start:  mints a new thread and streams until the run PAUSES for approval
+ *             (Dex/Vera have only composed — nothing has been sent);
+ *   - resume: carries the operator's per-item decision ({approved: [ids]}) for the
+ *             thread in the cookie; the backend sends ONLY those items.
  *
  * Security model — the FastAPI server has NO user auth of its own; it trusts an
  * internal shared-secret header and binds to localhost. This route is its only
@@ -52,24 +55,46 @@ export async function POST(request: NextRequest) {
   }
 
   const body = (await request.json().catch(() => ({}))) as {
-    phase?: "start";
+    phase?: "start" | "resume";
     // A pasted Google Meet link. Present only on `start`; forwarded so the
     // backend joins a real meeting instead of seeding the demo fixture.
     meeting_url?: string;
+    // Present only on `resume`: the item ids the operator approved.
+    decision?: { approved?: unknown };
   };
 
-  // Every run starts a new thread; mint its id and carry it in an HttpOnly cookie
-  // so the chat/status/leave/transcript proxies can address the same run.
-  const threadId = randomUUID();
-  const secure = process.env.NODE_ENV === "production" ? " Secure;" : "";
-  const setCookie = `${THREAD_COOKIE}=${threadId}; Path=/; HttpOnly; SameSite=Lax;${secure}`;
-
-  const upstreamBody = JSON.stringify({
-    phase: "start",
-    thread_id: threadId,
-    // Forward the Meet link when given so the backend joins a real meeting.
-    ...(body.meeting_url ? { meeting_url: String(body.meeting_url).trim() } : {}),
-  });
+  let threadId: string;
+  let setCookie: string | null = null;
+  let upstreamBody: string;
+  if (body.phase === "resume") {
+    // Resume the SAME run the operator is looking at (thread from the cookie).
+    const existing = request.cookies.get(THREAD_COOKIE)?.value;
+    if (!existing) {
+      return sseError("No run is waiting for approval.");
+    }
+    const approved = body.decision?.approved;
+    if (!Array.isArray(approved) || !approved.every((x) => typeof x === "string")) {
+      return sseError("Invalid approval decision.");
+    }
+    threadId = existing;
+    upstreamBody = JSON.stringify({
+      phase: "resume",
+      thread_id: threadId,
+      decision: { approved },
+    });
+  } else {
+    // Every run starts a new thread; mint its id and carry it in an HttpOnly cookie
+    // so the chat/status/leave/transcript proxies can address the same run.
+    threadId = randomUUID();
+    const secure = process.env.NODE_ENV === "production" ? " Secure;" : "";
+    setCookie = `${THREAD_COOKIE}=${threadId}; Path=/; HttpOnly; SameSite=Lax;${secure}`;
+    upstreamBody = JSON.stringify({
+      phase: "start",
+      thread_id: threadId,
+      // Forward the Meet link when given so the backend joins a real meeting.
+      ...(body.meeting_url ? { meeting_url: String(body.meeting_url).trim() } : {}),
+    });
+  }
 
   let upstream: Response;
   try {
@@ -91,12 +116,14 @@ export async function POST(request: NextRequest) {
     const detail =
       upstream.status === 401 || upstream.status === 503
         ? "Run service rejected the request (auth or config)."
-        : `Run service error (${upstream.status}).`;
+        : upstream.status === 409
+          ? "This run is no longer waiting for approval."
+          : `Run service error (${upstream.status}).`;
     return sseError(detail);
   }
 
   const headers = new Headers(SSE_HEADERS);
-  headers.append("Set-Cookie", setCookie);
+  if (setCookie) headers.append("Set-Cookie", setCookie);
 
   // Pipe the graph's SSE straight through — same frames the client already reads.
   return new Response(upstream.body, { headers });

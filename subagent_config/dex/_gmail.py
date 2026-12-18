@@ -127,7 +127,7 @@ def mime_to_raw(msg: MIMEMultipart) -> str:
 
 
 def strip_draft_prefix(subject: str) -> str:
-    """Remove a leading [DRAFT] token from a subject (gmail_sender step 2)."""
+    """Remove a leading [DRAFT] token from a subject (applied on send)."""
     return _DRAFT_PREFIX.sub("", subject)
 
 
@@ -140,3 +140,74 @@ def smtp_send(msg: MIMEMultipart) -> None:
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
         server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
         server.sendmail(GMAIL_ADDRESS, recipients, msg.as_string())
+
+
+# ── Delivery (CODE ONLY — never exposed to a model as a tool) ────────────────
+# Dex composes drafts; he holds no tool that sends. The graph's code nodes read a
+# draft back for the operator's approval (read_draft) and send ONLY the drafts the
+# operator approved (send_approved_draft). See orchestration/outbox.py.
+
+def _split_addrs(value: str | None) -> list[str]:
+    from email.utils import getaddresses  # noqa: PLC0415
+    return [addr for _name, addr in getaddresses([value or ""]) if addr]
+
+
+def _plain_body(parsed) -> str:
+    """The text/plain part of a parsed message (what the operator reads)."""
+    if parsed.is_multipart():
+        for part in parsed.walk():
+            if part.get_content_type() == "text/plain" and not part.get_filename():
+                payload = part.get_payload(decode=True) or b""
+                return payload.decode(part.get_content_charset() or "utf-8", "replace")
+        return ""
+    payload = parsed.get_payload(decode=True) or b""
+    return payload.decode(parsed.get_content_charset() or "utf-8", "replace")
+
+
+def read_draft(draft_id: str) -> dict:
+    """Read a Gmail draft back exactly as it would be sent.
+
+    Returns {draft_id, to, cc, bcc (address lists), subject, body}. Raises on any
+    API/auth failure — the caller blocks the item rather than guess its content."""
+    import email as _email  # noqa: PLC0415
+
+    service = gmail_service()
+    draft = service.users().drafts().get(userId="me", id=draft_id, format="raw").execute()
+    parsed = _email.message_from_bytes(base64.urlsafe_b64decode(draft["message"]["raw"]))
+    return {
+        "draft_id": draft_id,
+        "to": _split_addrs(parsed.get("To")),
+        "cc": _split_addrs(parsed.get("Cc")),
+        "bcc": _split_addrs(parsed.get("Bcc")),
+        "subject": strip_draft_prefix(parsed.get("Subject", "")),
+        "body": _plain_body(parsed),
+    }
+
+
+def send_approved_draft(draft_id: str) -> str:
+    """Send ONE operator-approved draft (strips the [DRAFT] subject prefix first).
+
+    Gmail API `drafts.send` primary, SMTP fallback. Returns the sent message id.
+    Raises on failure; the caller records the failure and never retries blindly
+    (a duplicate send cannot be recalled)."""
+    import email as _email  # noqa: PLC0415
+
+    service = gmail_service()
+    draft = service.users().drafts().get(userId="me", id=draft_id, format="raw").execute()
+    parsed = _email.message_from_bytes(base64.urlsafe_b64decode(draft["message"]["raw"]))
+    old_subject = parsed.get("Subject", "")
+    new_subject = strip_draft_prefix(old_subject)
+    if new_subject != old_subject:
+        parsed.replace_header("Subject", new_subject)
+    new_raw = base64.urlsafe_b64encode(parsed.as_bytes()).decode()
+    try:
+        service.users().drafts().update(
+            userId="me", id=draft_id, body={"message": {"raw": new_raw}}
+        ).execute()
+        sent = service.users().drafts().send(userId="me", body={"id": draft_id}).execute()
+        return str(sent["id"])
+    except GmailAuthError:
+        raise
+    except Exception:  # noqa: BLE001 - API send failed: SMTP fallback
+        smtp_send(_email.message_from_bytes(base64.urlsafe_b64decode(new_raw)))
+        return str(parsed.get("Message-ID", "smtp"))

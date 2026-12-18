@@ -11,7 +11,13 @@ const TONE: Record<string, "ok" | "warn" | "bad" | "info" | "neutral"> = {
   SENT: "ok",
   sent: "ok",
   done: "ok",
-  ready: "ok", // gate satisfied / run completed cleanly
+  ready: "info", // composed, awaiting approval
+  READY: "info",
+  drafted: "info",
+  SKIPPED: "neutral",
+  rejected: "neutral",
+  blocked: "bad",
+  external: "warn",
   // in-progress / needs attention
   active: "info",
   waiting: "info",

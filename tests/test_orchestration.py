@@ -149,6 +149,69 @@ def test_required_doc_sharing_levels():
     ("FAILED", "SENT", "PARTIAL"),
     ("FAILED", "PARTIAL", "FAILED"),
     ("FAILED", "FAILED", "FAILED"),
+    # operator approval outcomes: "don't send" is a decision, not a failure
+    ("DRAFT", "SKIPPED", "COMPLETE"),
+    ("SENT", "SKIPPED", "COMPLETE"),
+    ("PARTIAL", "SENT", "PARTIAL"),
+    ("PARTIAL", "FAILED", "PARTIAL"),
+    ("FAILED", "SKIPPED", "PARTIAL"),
 ])
 def test_workflow_status_table(dex, vera, expected):
     assert workflow_status(dex, vera) == expected
+
+
+# -- outbox: what may be approved ----------------------------------------------
+from orchestration import outbox as ob
+
+
+class _Reader:
+    def __init__(self, draft):
+        self.draft = draft
+
+    def read_email(self, draft_id):
+        return self.draft
+
+
+def _outbox_state(**over):
+    s = {"recipients": {"to": ["a@acme.com"], "bcc": []},
+         "channels": [{"target": "#eng", "kind": "channel"}, {"target": "@lee", "kind": "dm"}],
+         "meeting_metadata": {"organiser_email": "lead@acme.com"},
+         "email_drafts": [{"draft_id": "d1", "to": "a@acme.com"}], "slack_messages": []}
+    s.update(over)
+    return s
+
+
+def test_outbox_allows_operator_bcc_only(monkeypatch):
+    monkeypatch.setenv("GMAIL_ADDRESS", "me@acme.com")
+    ok = ob.build_outbox_items(_outbox_state(), _Reader(
+        {"to": ["a@acme.com"], "cc": [], "bcc": ["me@acme.com"], "subject": "s", "body": "b"}))
+    assert ok[0]["blocked_reason"] is None
+    bad = ob.build_outbox_items(_outbox_state(), _Reader(
+        {"to": ["a@acme.com"], "cc": [], "bcc": ["x@acme.com"], "subject": "s", "body": "b"}))
+    assert "x@acme.com" in bad[0]["blocked_reason"]
+
+
+def test_outbox_blocks_unreadable_draft():
+    class Broken:
+        def read_email(self, draft_id):
+            raise RuntimeError("404")
+    items = ob.build_outbox_items(_outbox_state(), Broken())
+    assert "could not read" in items[0]["blocked_reason"]
+
+
+def test_outbox_dm_needs_user_id_and_blocks_must_parse():
+    st = _outbox_state(email_drafts=[], slack_messages=[
+        {"target": "@lee", "kind": "dm", "text": "hi"},
+        {"target": "@lee", "kind": "dm", "text": "hi", "slack_user_id": "U1"},
+        {"target": "#eng", "text": "x", "blocks": "{not json"},
+    ])
+    items = ob.build_outbox_items(st, _Reader({}))
+    assert items[0]["blocked_reason"] and items[1]["blocked_reason"] is None
+    assert "Block Kit" in items[2]["blocked_reason"]
+
+
+def test_normalise_decision_ignores_blocked_and_unknown_ids():
+    items = [{"id": "email:d1"}, {"id": "slack:0", "blocked_reason": "nope"}]
+    d = ob.normalise_decision({"approved": ["email:d1", "slack:0", "ghost"]}, items)
+    assert d == {"approved": ["email:d1"], "rejected": []}
+    assert ob.normalise_decision("yes", items) == {"approved": [], "rejected": ["email:d1"]}

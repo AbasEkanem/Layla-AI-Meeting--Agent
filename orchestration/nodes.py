@@ -1,5 +1,9 @@
 """Node bodies for the hybrid graph (assembly lives in graph.py).
 
+Step 5 is compose -> approve -> deliver: Dex and Vera only PREPARE drafts and
+messages; prepare_outbox / approval / deliver are code nodes, and nothing leaves
+the building unless the operator approved that exact item (see outbox.py).
+
 [code]-lane nodes own sequence, identity resolution and status; [LLM]-lane nodes
 invoke an injected standalone deep-agent after projecting the per-hop payload with
 payloads.build_* (which hard-raises on any forbidden field). Typed output is read
@@ -26,7 +30,8 @@ from .payloads import (
     build_milo_payload,
     build_vera_payload,
 )
-from .routing import dispatch_decision, workflow_status
+from . import outbox
+from .routing import dispatch_decision, required_doc_sharing, workflow_status
 
 _log = logging.getLogger("layla.graph")
 
@@ -97,17 +102,24 @@ def apply_milo(d: dict) -> dict:
             "current_step": "milo"}
 
 def apply_dex(d: dict) -> dict:
-    per = d.get("per_target", [])
-    return {"dex_status": {"overall": d.get("overall"), "per_target": per},
-            "idempotency_keys": {"gmail": {pt.get("target"): pt.get("url")
-                                           for pt in per if pt.get("status") == "sent"}}}
+    """Compose result only: Dex drafted (never sent). The drafts go to the outbox
+    for operator approval; nothing here is a delivery status yet."""
+    drafts = [dict(x) for x in d.get("drafts", []) if (x or {}).get("draft_id")]
+    per = [{**pt, "status": "failed"} for pt in d.get("per_target", [])]
+    per += [{"target": x.get("to", ""), "status": "drafted", "url": None, "error": None}
+            for x in drafts]
+    overall = "DRAFT" if drafts else "FAILED"
+    return {"email_drafts": drafts, "dex_status": {"overall": overall, "per_target": per}}
 
 
 def apply_vera(d: dict) -> dict:
-    per = d.get("per_target", [])
-    return {"vera_status": {"overall": d.get("overall"), "per_target": per},
-            "idempotency_keys": {"slack": {pt.get("target"): pt.get("url")
-                                           for pt in per if pt.get("status") == "sent"}}}
+    """Compose result only: Vera composed messages (never posted)."""
+    msgs = [dict(m) for m in d.get("messages", []) if (m or {}).get("target")]
+    per = [{**pt, "status": "failed"} for pt in d.get("per_target", [])]
+    per += [{"target": m["target"], "status": "ready", "url": None, "error": None}
+            for m in msgs]
+    overall = "READY" if msgs else "FAILED"
+    return {"slack_messages": msgs, "vera_status": {"overall": overall, "per_target": per}}
 
 
 async def load_context(state) -> dict:
@@ -178,8 +190,11 @@ async def capture(state, config) -> Command:
         return Command(goto=END, update={
             "workflow_status": "FAILED", "current_step": "capture",
             "report": "Capture failed: invalid transcript resume value."})
-    # If meeting_metadata has no attendees (e.g. pasted Meet link without a matching calendar event),
-    # synthesize attendees from the diarized speakers in the transcript so Ivy and downstream steps succeed.
+    # No calendar match (e.g. a pasted Meet link with no event): Ivy still needs an
+    # attendee list, so record the diarized speakers as attendees - but WITHOUT an
+    # email. A made-up address would let resolve() assign tickets to it and Dex
+    # email it; with no email every owner stays unassigned and no recipient is
+    # invented (dispatch then holds on empty recipients: nothing is sent).
     upd: dict = {
         "transcript": resumed,
         "idempotency_keys": {"calendar": {"bot_id": bot_id}},
@@ -191,18 +206,12 @@ async def capture(state, config) -> Command:
         speakers = {
             s.get("speaker_label") for s in resumed.get("segments", []) if s.get("speaker_label")
         } or {"Speaker 0"}
-        for spk in sorted(speakers):
-            attendees.append({
-                "email": f"{spk.lower().replace(' ', '')}@meeting.local",
-                "display_name": spk,
-                "present": True,
-            })
+        attendees = [{"display_name": spk, "email": None, "present": True}
+                     for spk in sorted(speakers)]
         meta["attendees"] = attendees
         upd["meeting_metadata"] = meta
         from capture import build_roster
         upd["roster"] = build_roster(meta)
-        if not (state.get("recipients") or {}).get("to"):
-            upd["recipients"] = {"to": [a["email"] for a in attendees], "bcc": []}
 
     return Command(goto="ivy", update=upd)
 
@@ -247,19 +256,15 @@ def resolve(state) -> dict:
             "unassigned_items": {"items": unassigned}, "current_step": "resolve"}
 
 def make_dispatch(partial_go_ahead: bool | None = None):
-    """Step 5 as an AUTONOMOUS router (no human approval, no interrupt).
+    """Step 5 router: may Dex || Vera start COMPOSING?
 
-    `routing.dispatch_decision` stays the single source of truth for whether the
-    fan-out may fire: it blocks only on the structural invariants (Milo COMPLETE,
-    at least one destination) and treats external distribution as pre-approved, so
-    the run never waits on an operator. `Command(goto=...)` fans out to dex ∥ vera
-    when the invariants hold, or falls through to close (HELD/PARTIAL) when they do
-    not - in which case nothing is sent.
-
-    Unlike the former gate, this node writes no state: it neither pauses nor asks,
-    and the close node still derives the workflow status from the actual dex/vera
-    results. `partial_go_ahead` may be passed at compile time (tests, headless
-    callers); otherwise it is read from LAYLA_PARTIAL_DISPATCH by dispatch_decision.
+    `routing.dispatch_decision` is the single source of truth: it blocks on the
+    structural invariants (Milo COMPLETE, destinations present). This node never
+    pauses - nothing is sent here. Dex and Vera only compose; the operator
+    approves each item at the `approval` node before code delivers it. When the
+    invariants fail it falls through to close (HELD/PARTIAL) and nothing is drafted.
+    `partial_go_ahead` may be passed at compile time (tests, headless callers);
+    otherwise it is read from LAYLA_PARTIAL_DISPATCH by dispatch_decision.
     """
     async def dispatch(state) -> Command:
         appr = (state.get("operator_profile") or {}).get("approvals") or {}
@@ -270,6 +275,126 @@ def make_dispatch(partial_go_ahead: bool | None = None):
             return Command(goto="close")
         return Command(goto=["dex", "vera"])
     return dispatch
+
+
+# -- Step 5b/c: operator approval + code-owned delivery ------------------------
+# Store namespace prefix for the per-thread delivery ledger: one record per item
+# the instant it is sent, so a crash between a send and the node's checkpoint can
+# never cause a second send on resume (the node's own state write would be lost).
+DELIVERED_NS = "delivered"
+
+
+def make_prepare_outbox(transport):
+    """Code node: build the approval list from Dex's drafts + Vera's messages.
+    Email previews are re-read from Gmail (never the model's report); anything not
+    addressed to a confirmed destination is blocked here."""
+    async def prepare_outbox(state) -> dict:
+        items = await asyncio.to_thread(outbox.build_outbox_items, state, transport)
+        sharing = required_doc_sharing(
+            state.get("recipients"), state.get("channels"),
+            (state.get("meeting_metadata") or {}).get("organiser_email"))
+        return {"outbox": {"items": items,
+                           "doc_url": state.get("doc_url", ""),
+                           "doc_sharing": state.get("doc_sharing", "restricted"),
+                           "required_doc_sharing": sharing["level"]},
+                "current_step": "prepare_outbox"}
+    return prepare_outbox
+
+
+async def approval(state) -> dict:
+    """Code node: PAUSE for the operator to approve each email / Slack message.
+
+    Nothing is sent unless the operator explicitly lists its id under `approved`
+    when resuming (Command(resume={"approved": [...]})). A malformed or empty
+    answer rejects everything. With nothing approvable (no items, or all blocked)
+    there is nothing to ask, so the run continues without pausing."""
+    box = state.get("outbox") or {}
+    items = box.get("items") or []
+    if not outbox.approvable_ids(items):
+        return {"approvals": {"approved": [], "rejected": []}, "current_step": "approval"}
+    decision = interrupt({
+        "type": "approval_required",
+        "items": items,
+        "doc_url": box.get("doc_url", ""),
+        "doc_sharing": box.get("doc_sharing", "restricted"),
+        "required_doc_sharing": box.get("required_doc_sharing", "restricted"),
+    })
+    return {"approvals": outbox.normalise_decision(decision, items), "current_step": "approval"}
+
+
+def make_deliver(transport):
+    """Code node: send ONLY the approved items, then compute the final Dex/Vera
+    statuses. Each success is written to the durable ledger (store) before moving
+    on, and an item already in the ledger or in idempotency_keys is never resent."""
+    async def deliver(state, config) -> dict:
+        items = {i["id"]: i for i in (state.get("outbox") or {}).get("items") or []}
+        approved = list((state.get("approvals") or {}).get("approved") or [])
+        rejected = set((state.get("approvals") or {}).get("rejected") or [])
+        idem = state.get("idempotency_keys") or {}
+        thread_id = ((config or {}).get("configurable") or {}).get("thread_id") or ""
+        store = get_store() if thread_id else None
+        ns = (DELIVERED_NS, thread_id)
+
+        sent_keys: dict[str, dict] = {"gmail": {}, "slack": {}}
+        results: dict[str, dict] = {}
+        for item_id in approved:
+            item = items.get(item_id)
+            if not item or item.get("blocked_reason"):
+                continue                       # never deliver a blocked/unknown item
+            idem_ns = "gmail" if item["kind"] == "email" else "slack"
+            prior = (idem.get(idem_ns) or {}).get(item_id)
+            if prior is None and store is not None:
+                rec = await store.aget(ns, item_id)
+                prior = (rec.value or {}).get("ref") if rec else None
+            if prior is not None:
+                results[item_id] = {"status": "sent", "url": prior}
+                sent_keys[idem_ns][item_id] = prior
+                continue
+            try:
+                if item["kind"] == "email":
+                    ref = await asyncio.to_thread(transport.send_email, item["draft_id"])
+                else:
+                    ref = await asyncio.to_thread(transport.post_slack, item)
+            except Exception as exc:  # noqa: BLE001 - record, never retry blindly
+                _log.warning("deliver: %s failed: %s", item_id, exc)
+                results[item_id] = {"status": "failed", "error": str(exc)}
+                continue
+            ref = ref or "sent"
+            if store is not None:
+                await store.aput(ns, item_id, {"ref": ref}, index=False)
+            results[item_id] = {"status": "sent", "url": ref}
+            sent_keys[idem_ns][item_id] = ref
+
+        def channel(kind: str, none_approved: str, compose_status: dict | None) -> dict:
+            per: list[dict] = [pt for pt in (compose_status or {}).get("per_target") or []
+                               if pt.get("status") == "failed"]
+            outcomes: list[str] = []
+            for item in items.values():
+                if item["kind"] != kind:
+                    continue
+                row = {"target": item.get("target", ""), "url": None, "error": None}
+                if item.get("blocked_reason"):
+                    row.update(status="blocked", error=item["blocked_reason"])
+                elif item["id"] in results:
+                    r = results[item["id"]]
+                    row.update(status=r["status"], url=r.get("url"), error=r.get("error"))
+                    outcomes.append(r["status"])
+                elif item["id"] in rejected or item["id"] not in approved:
+                    row.update(status="rejected")
+                per.append(row)
+            if not outcomes and (compose_status or {}).get("overall") == "FAILED":
+                overall = "FAILED"
+            else:
+                overall = outbox.channel_status(outcomes, none_approved=none_approved)
+            return {"overall": overall, "per_target": per}
+
+        return {
+            "dex_status": channel("email", "DRAFT", state.get("dex_status")),
+            "vera_status": channel("slack", "SKIPPED", state.get("vera_status")),
+            "idempotency_keys": {k: v for k, v in sent_keys.items() if v},
+            "current_step": "deliver",
+        }
+    return deliver
 
 
 def make_close(agents):
@@ -293,6 +418,7 @@ def make_close(agents):
             msg = _payload_message("close", {
                 "workflow_status": status, "ticket_summary": state.get("ticket_summary"),
                 "dex_status": state.get("dex_status"), "vera_status": state.get("vera_status"),
+                "approvals": state.get("approvals"),
                 "unassigned_items": state.get("unassigned_items")})
             update["report"] = _close_text(await layla.ainvoke({"messages": [msg]}), status)
         else:

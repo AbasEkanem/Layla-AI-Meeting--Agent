@@ -1,9 +1,9 @@
 """Deterministic dispatch rules and status mapping - the flow decisions in code.
 
 fanout_gate() evaluates the step-5 preconditions from routing_map.md before
-Dex/Vera may fire; dispatch_decision() is the AUTONOMOUS variant the graph now
-uses (no human approval: external distribution is auto-approved, but a broken
-run - Milo not COMPLETE, or no destinations - is still not dispatched).
+Dex/Vera may compose; dispatch_decision() is the variant the graph's `dispatch`
+node uses (a broken run - Milo not COMPLETE, or no destinations - is not
+dispatched; external distribution is decided per item at the approval node).
 required_doc_sharing() computes the doc-widening the destinations demand;
 workflow_status() is the step-6 status table. None of these are left to model
 judgment - they are the invariants the hybrid skeleton owns.
@@ -98,24 +98,24 @@ def fanout_gate(
     return {"ready": not holds, "holds": holds, "required_doc_sharing": sharing["level"]}
 
 
-# -- Autonomous dispatch (no human approval) -----------------------------------
-# The graph no longer pauses at a gate. `dispatch_decision` keeps the two
-# invariants that protect the fan-out from firing on broken data - Milo must have
-# COMPLETED, and there must be somewhere to send - while auto-approving external
-# distribution (an operator is not present to confirm it). This is the decision
-# the graph's `dispatch` node routes on; `fanout_gate` above stays the reference
-# for the four-precondition contract and for any caller that still wants a hold.
+# -- Dispatch: may Dex || Vera start COMPOSING? ---------------------------------
+# `dispatch_decision` keeps the two invariants that protect the fan-out from
+# running on broken data - Milo must have COMPLETED, and there must be somewhere
+# to send. It does not hold on external recipients because nothing is sent at
+# this point: Dex and Vera only compose, and every email / Slack message
+# (external ones flagged) is then approved item-by-item by the operator at the
+# graph's `approval` interrupt before code delivers it.
 def dispatch_decision(
     state: Mapping[str, Any],
     *,
     partial_go_ahead: bool | None = None,
 ) -> GateDecision:
-    """Whether Dex || Vera may fire WITHOUT operator approval.
+    """Whether Dex || Vera may start composing.
 
     Blocks only on the structural invariants: Milo COMPLETE (or PARTIAL when
-    `LAYLA_PARTIAL_DISPATCH`/explicit go-ahead opts in), and at least one
-    recipient or channel. External distribution is treated as pre-approved, so
-    the run never waits on a human - it just records the sharing level it used.
+    `LAYLA_PARTIAL_DISPATCH`/explicit go-ahead opts in), and recipients and
+    channels both present. External distribution is not decided here: the
+    operator approves (or rejects) each outgoing item at the `approval` node.
     """
     if partial_go_ahead is None:
         partial_go_ahead = os.getenv("LAYLA_PARTIAL_DISPATCH", "").strip().lower() in (
@@ -126,12 +126,19 @@ def dispatch_decision(
 
 # -- Step 6 -> close -----------------------------------------------------------
 def workflow_status(dex_overall: str | None, vera_overall: str | None) -> str:
-    """Map Dex + Vera overall statuses to the workflow status (routing_map.md)."""
+    """Map the FINAL (post-delivery) Dex + Vera statuses to the workflow status.
+
+    An operator's "don't send" is a decision, not a failure: Dex DRAFT (no email
+    approved, drafts left unsent) and Vera SKIPPED (no Slack message approved)
+    count as success. PARTIAL means some approved items went out and some failed."""
     dex_ok = dex_overall in ("SENT", "DRAFT")
-    if dex_ok and vera_overall == "SENT":
+    vera_ok = vera_overall in ("SENT", "SKIPPED")
+    if dex_ok and vera_ok:
         return "COMPLETE"
     if dex_ok and vera_overall in ("PARTIAL", "FAILED"):
         return "PARTIAL"
-    if dex_overall == "FAILED" and vera_overall == "SENT":
+    if dex_overall in ("FAILED", "PARTIAL") and vera_ok:
+        return "PARTIAL"
+    if dex_overall == "PARTIAL":
         return "PARTIAL"
     return "FAILED"

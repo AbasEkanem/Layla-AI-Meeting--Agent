@@ -13,8 +13,11 @@
 
 // -- Status enums (state.py) --------------------------------------------------
 export type MiloOverall = "COMPLETE" | "PARTIAL" | "HELD" | "FAILED";
-export type DexOverall = "SENT" | "DRAFT" | "FAILED";
-export type VeraOverall = "SENT" | "PARTIAL" | "FAILED";
+// Dex/Vera report twice: once after COMPOSING (Dex DRAFT, Vera READY — nothing
+// sent) and once after DELIVERY of the operator-approved items. DRAFT/SKIPPED as a
+// final status mean the operator approved no email / no Slack message.
+export type DexOverall = "SENT" | "PARTIAL" | "DRAFT" | "FAILED";
+export type VeraOverall = "READY" | "SENT" | "PARTIAL" | "SKIPPED" | "FAILED";
 export type WorkflowStatus = "COMPLETE" | "PARTIAL" | "FAILED";
 export type DocSharing = "restricted" | "domain" | "anyone_with_link";
 export type Priority = "Critical" | "High" | "Medium" | "Low";
@@ -48,9 +51,17 @@ export type TicketSummary = {
 };
 
 // -- Fan-out: Dex / Vera (contracts.py PerTargetOut / Dex/VeraResult) ---------
+export type PerTargetStatus =
+  | "drafted" // composed, awaiting approval
+  | "ready"
+  | "sent"
+  | "failed"
+  | "rejected" // operator said no
+  | "blocked"; // code refused it: not a confirmed destination
+
 export type PerTarget = {
   target: string;
-  status: "sent" | "failed";
+  status: PerTargetStatus;
   url?: string | null;
   error?: string | null;
 };
@@ -65,8 +76,41 @@ export type VeraResult = {
   per_target: PerTarget[];
 };
 
+// -- Operator approval (server.py approval_required / orchestration/outbox.py) --
+// Every email and Slack message is shown here BEFORE anything is sent. Email
+// previews are read back from Gmail by code — exactly what would go out. An item
+// with a blocked_reason can never be approved.
+export type ApprovalItem = {
+  id: string;
+  kind: "email" | "slack";
+  target: string;
+  blocked_reason?: string | null;
+  // email
+  draft_id?: string;
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  body?: string;
+  external?: boolean;
+  // slack
+  slack_kind?: "channel" | "dm";
+  text?: string;
+  blocks?: string;
+  thread_replies?: { text: string; blocks?: string }[];
+};
+
+export type ApprovalRequest = {
+  items: ApprovalItem[];
+  doc_url: string;
+  doc_sharing: DocSharing;
+  required_doc_sharing: DocSharing;
+};
+
+export type ApprovalDecision = { approved: string[] };
+
 // -- Pipeline steps (graph edges: capture → ivy → resolve → milo → dispatch →
-//    dex ∥ vera → close) -----------------------------------------------------
+//    dex ∥ vera (compose) → approval → deliver → close) -------------------------
 export type StepId =
   | "capture"
   | "ivy"
@@ -74,6 +118,8 @@ export type StepId =
   | "milo"
   | "dispatch"
   | "fanout"
+  | "approval"
+  | "deliver"
   | "close";
 
 export type StepStatus =
@@ -83,10 +129,8 @@ export type StepStatus =
   | "done"
   | "held"
   | "failed";
-// `waiting` is a long passive hold — e.g. "capture paused, waiting for the live
-// meeting to finish", resumed automatically by a backend poller, NOT the operator.
-// It is distinct from `held` (a step that could not proceed). `held` is now only
-// used for the capture interrupt; the dispatch step is automatic and never holds.
+// `waiting` is a pause: capture waiting for the live meeting to finish (resumed by
+// the backend poller), or approval waiting for the operator's decision.
 
 export type StepState = {
   id: StepId;
@@ -109,6 +153,10 @@ export type RunEvent =
   // parked at the capture interrupt, resumed automatically by the backend poller.
   // The start SSE ends after this; the console then polls GET /status.
   | { type: "capture_waiting"; bot_id?: string | null }
+  // Dex ∥ Vera have composed and NOTHING has been sent. The stream ends here; the
+  // console resumes with POST /api/operator/run {phase:"resume", decision}.
+  | ({ type: "approval_required" } & ApprovalRequest)
+  | { type: "approval_decided"; approved: string[]; rejected: string[] }
   | { type: "dex"; result: DexResult }
   | { type: "vera"; result: VeraResult }
   | { type: "report"; report: string; workflow_status: WorkflowStatus }
@@ -118,9 +166,8 @@ export type RunEvent =
 // -- Status snapshot (server.py GET /status) ----------------------------------
 // Polled by the console while a live-standup run is parked at the capture
 // interrupt and the background poller is driving it headlessly (no live SSE).
-// Mirrors server.py::_status_from_snapshot. There is no approval gate anymore, so
-// `awaiting_approval` can no longer occur.
-export type RunPhase = "capture_waiting" | "running" | "done";
+// Mirrors server.py::_status_from_snapshot.
+export type RunPhase = "capture_waiting" | "awaiting_approval" | "running" | "done";
 
 export type StatusResponse = {
   phase: RunPhase;
@@ -134,6 +181,7 @@ export type StatusResponse = {
   dex_status: DexResult | null;
   vera_status: VeraResult | null;
   report: string;
+  approval: ApprovalRequest | null;
 };
 
 // -- Transcript history (server.py GET /runs + GET /transcript) ---------------

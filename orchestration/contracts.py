@@ -57,19 +57,56 @@ class MiloResult(BaseModel):
 
 
 class PerTargetOut(BaseModel):
+    """A target the worker could NOT prepare (compose-time failure). Successful
+    targets are reported as drafts / messages below, never as `sent`: neither
+    worker can send anything."""
     target: str
-    status: Literal["sent", "failed"]
+    status: Literal["failed"] = "failed"
     url: str | None = None
     error: str | None = None
 
 
+# -- Step 5 is COMPOSE-ONLY ----------------------------------------------------
+# Dex and Vera hold no tool that sends. They prepare the outgoing items; the
+# graph's code nodes (prepare_outbox -> approval -> deliver) show every item to
+# the operator, and only the ones the operator approves are delivered - by code,
+# not by a model. See orchestration/outbox.py.
+
+class EmailDraftOut(BaseModel):
+    """One Gmail draft Dex created. Only `draft_id` is trusted for delivery: the
+    preview the operator approves is re-read from Gmail by code, so what is shown
+    is exactly what would be sent, whatever the model reports here."""
+    draft_id: str
+    to: str
+    subject: str = ""
+
+
 class DexResult(BaseModel):
-    """Step 5a -> dex_status (DRAFT counts as success)."""
-    overall: Literal["SENT", "DRAFT", "FAILED"]
+    """Step 5a -> drafts awaiting operator approval. Dex never sends."""
+    overall: Literal["DRAFT", "FAILED"]
+    drafts: list[EmailDraftOut] = Field(default_factory=list)
     per_target: list[PerTargetOut] = Field(default_factory=list)
 
 
+class SlackReplyOut(BaseModel):
+    """A thread reply to post under the parent message (long content split)."""
+    text: str
+    blocks: str = ""                 # JSON string of Block Kit blocks, may be empty
+
+
+class SlackMessageOut(BaseModel):
+    """One Slack message Vera composed (NOT posted). `target` must be one of the
+    confirmed `channels` - anything else is blocked by code before approval."""
+    target: str                      # e.g. "#eng" or "@priya", as given in `channels`
+    kind: Literal["channel", "dm"] = "channel"
+    text: str                        # fallback / DM text - what the operator reads
+    blocks: str = ""                 # JSON string of Block Kit blocks (channel posts)
+    slack_user_id: str | None = None # DM only: resolved via lookup_slack_user_by_email
+    thread_replies: list[SlackReplyOut] = Field(default_factory=list)
+
+
 class VeraResult(BaseModel):
-    """Step 5b -> vera_status (PARTIAL if any confirmed channel fails)."""
-    overall: Literal["SENT", "PARTIAL", "FAILED"]
+    """Step 5b -> Slack messages awaiting operator approval. Vera never posts."""
+    overall: Literal["READY", "FAILED"]
+    messages: list[SlackMessageOut] = Field(default_factory=list)
     per_target: list[PerTargetOut] = Field(default_factory=list)

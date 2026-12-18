@@ -3,6 +3,7 @@ import type {
   DexResult,
   DocSharing,
   MiloOverall,
+  PerTarget,
   TicketSummary,
   VeraResult,
   WorkflowStatus,
@@ -79,7 +80,7 @@ function FanoutPanel({
   title: string;
   agent: string;
   overall: string;
-  targets: { target: string; status: "sent" | "failed"; url?: string | null; error?: string | null }[];
+  targets: PerTarget[];
 }) {
   return (
     <section className={styles.panel} aria-label={title}>
@@ -90,11 +91,11 @@ function FanoutPanel({
         <StatusBadge status={overall} />
       </div>
       <div className={styles.targets}>
-        {targets.map((p) => (
-          <div key={p.target} className={styles.target}>
+        {targets.map((p, i) => (
+          <div key={`${p.target}-${i}`} className={styles.target}>
             <div>
               <div className={styles.targetName}>
-                {p.url ? (
+                {p.url && /^https?:\/\//.test(p.url) ? (
                   <a className={styles.link} href={p.url} target="_blank" rel="noreferrer">
                     {p.target}
                   </a>

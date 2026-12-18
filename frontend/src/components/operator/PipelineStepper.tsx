@@ -10,8 +10,8 @@ const DOT_CLASS: Record<StepStatus, string> = {
   failed: styles.dotFailed,
 };
 
-/** The graph as a vertical rail: capture → ivy → resolve → milo → gate →
- *  fanout → close, each dot colored by live status. */
+/** The graph as a vertical rail: capture → ivy → resolve → milo → dispatch →
+ *  compose → approval → deliver → close, each dot colored by live status. */
 export default function PipelineStepper({ steps }: { steps: StepState[] }) {
   return (
     <ol className={styles.stepper} aria-label="Pipeline progress">

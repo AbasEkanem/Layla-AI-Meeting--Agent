@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
   ActionItem,
+  ApprovalRequest,
   DexResult,
   DocSharing,
   MiloOverall,
@@ -19,6 +20,7 @@ import { STEP_LABELS, STEP_ORDER } from "@/lib/steps";
 import PipelineStepper from "./PipelineStepper";
 import PipelineFlow from "./PipelineFlow";
 import ResultsPanels from "./ResultsPanels";
+import ApprovalPanel from "./ApprovalPanel";
 import StatusBadge from "./StatusBadge";
 import styles from "./operator.module.css";
 
@@ -27,6 +29,7 @@ type Phase =
   | "running"
   | "capturing" // parked at capture: the bot is IN the meeting (live, End-callable)
   | "processing" // capture done; the pipeline is drafting/ticketing (NOT in-meeting)
+  | "approval" // paused: the operator approves each email / Slack message
   | "done"
   | "error";
 type IvyData = {
@@ -49,6 +52,9 @@ const CURRENT_TO_STEP: Record<string, StepId> = {
   resolve: "resolve",
   milo: "milo",
   dispatch: "dispatch",
+  prepare_outbox: "approval",
+  approval: "approval",
+  deliver: "deliver",
   close: "close",
 };
 
@@ -82,6 +88,9 @@ export default function Console() {
   // When true, the status poller runs at a fast interval (2 s) so that the
   // pipeline advancement is picked up quickly after an End Call.
   const [fastPoll, setFastPoll] = useState(false);
+  // The approval pause: every outgoing item, nothing sent yet.
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Fold one server event into local state. Same shapes the real graph emits.
   const applyEvent = useCallback((e: RunEvent) => {
@@ -113,6 +122,20 @@ export default function Console() {
         setSteps((prev) =>
           prev.map((s) => (s.id === "capture" ? { ...s, status: "waiting" } : s)),
         );
+        break;
+      case "approval_required":
+        // Dex ∥ Vera have composed; NOTHING has been sent. The stream ends here
+        // and the operator decides item by item.
+        setApproval({
+          items: e.items,
+          doc_url: e.doc_url,
+          doc_sharing: e.doc_sharing,
+          required_doc_sharing: e.required_doc_sharing,
+        });
+        setPhase("approval");
+        break;
+      case "approval_decided":
+        setApproval(null);
         break;
       case "dex":
         setDex(e.result);
@@ -187,6 +210,8 @@ export default function Console() {
       setError(null);
       setEnding(false);
       setFastPoll(false);
+      setApproval(null);
+      setSubmitting(false);
       setPhase("running");
       try {
         const body: { phase: "start"; meeting_url?: string } = { phase: "start" };
@@ -200,6 +225,30 @@ export default function Console() {
       } catch {
         setError("Couldn't reach the run service.");
         setPhase("error");
+      }
+    },
+    [consume],
+  );
+
+  // Send the operator's per-item decision. Only the ticked items are delivered;
+  // an empty list finishes the run with nothing sent.
+  const submitApproval = useCallback(
+    async (approved: string[]) => {
+      setSubmitting(true);
+      setError(null);
+      setPhase("running");
+      try {
+        const res = await fetch("/api/operator/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phase: "resume", decision: { approved } }),
+        });
+        await consume(res);
+      } catch {
+        setError("Couldn't reach the run service. Your decision was not sent.");
+        setPhase("approval");
+      } finally {
+        setSubmitting(false);
       }
     },
     [consume],
@@ -234,7 +283,14 @@ export default function Console() {
       setReport({ report: s.report, workflow_status: s.workflow_status ?? "COMPLETE" });
     }
 
-    if (s.phase === "done") {
+    if (s.phase === "awaiting_approval" && s.approval) {
+      // The headless (poller-driven) run reached the approval pause.
+      setSteps(stepsUpTo("approval", "waiting"));
+      setApproval(s.approval);
+      setPhase("approval");
+      setEnding(false);
+      setFastPoll(false);
+    } else if (s.phase === "done") {
       setSteps(allDone());
       setPhase("done");
       setEnding(false);
@@ -342,11 +398,13 @@ export default function Console() {
   // capturing/processing are poller-driven phases where the operator shouldn't
   // start another run; treat both as busy. `ending` is NOT busy — it must stay
   // interactive so a stuck End call can be abandoned (escape hatch).
-  const busy = running || phase === "capturing" || phase === "processing";
+  const busy =
+    running || phase === "capturing" || phase === "processing" || phase === "approval";
   const started = phase !== "idle";
   // Escape hatch: while "Ending…" the operator gets an Abandon control so a
   // non-advancing backend can never trap the UI on a dead screen.
-  const showAbandon = phase === "capturing" || phase === "processing";
+  const showAbandon =
+    phase === "capturing" || phase === "processing" || phase === "approval";
   const abandon = useCallback(() => {
     // Local reset only — no backend cancel exists (the poller keeps its own
     // record). This just frees the operator's screen so they can start again.
@@ -359,6 +417,8 @@ export default function Console() {
     setError(null);
     setEnding(false);
     setFastPoll(false);
+    setApproval(null);
+    setSubmitting(false);
     setPhase("idle");
   }, []);
   return (
@@ -368,8 +428,8 @@ export default function Console() {
           <h1 className={styles.title}>Pipeline run</h1>
           <p className={styles.lede}>
             An end-to-end run of the Layla graph — capture through report. Once
-            Milo has filed the tickets, Layla dispatches the recap email and Slack
-            notice automatically; nothing holds for approval.
+            Milo has filed the tickets, Dex and Vera draft the recap email and
+            Slack notice, and you approve each one before anything is sent.
           </p>
         </div>
         <div className={styles.actions}>
@@ -381,7 +441,7 @@ export default function Console() {
               type="button"
               className="btn btn-secondary"
               onClick={abandon}
-              title="Stop watching this run and return to idle. The backend run is not cancelled."
+              title="Stop watching this run and return to idle. The backend run is not cancelled; nothing unapproved is ever sent."
             >
               Abandon
             </button>
@@ -414,7 +474,7 @@ export default function Console() {
           <span className={styles.standupTitle}>Join a live standup</span>
           <span className={styles.standupHint}>
             Paste a Google Meet link — Layla&apos;s bot joins the real meeting,
-            captures it, then dispatches the recap automatically when it ends.
+            captures it, then drafts the recap for your approval when it ends.
           </span>
         </div>
         <div className={styles.standupRow}>
@@ -443,7 +503,7 @@ export default function Console() {
           <h2 className={styles.emptyTitle}>Nothing running yet</h2>
           <p className={styles.emptyText}>
             Start a run to watch Layla capture the meeting, draft the recap, file
-            tickets, then dispatch the email and Slack notice automatically.
+            tickets, then draft the email and Slack notice for your approval.
           </p>
           <button className="btn btn-primary btn-lg" onClick={() => start()}>
             Start demo run
@@ -490,11 +550,18 @@ export default function Console() {
                   </span>
                   <span className={styles.capturingHint}>
                     The bot has left — Layla is drafting the doc, filing tickets,
-                    and will dispatch the recap and Slack notice automatically.
+                    and drafting the recap and Slack notice for your approval.
                     This updates automatically.
                   </span>
                 </div>
               </div>
+            )}
+            {phase === "approval" && approval && (
+              <ApprovalPanel
+                request={approval}
+                submitting={submitting}
+                onSubmit={submitApproval}
+              />
             )}
             <ResultsPanels
               ivy={ivy}

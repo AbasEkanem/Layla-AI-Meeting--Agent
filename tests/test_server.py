@@ -9,6 +9,7 @@ import os
 import pytest
 from fastapi import HTTPException
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 import server
 from orchestration.graph import build_graph
@@ -33,16 +34,38 @@ def _fake_agents(milo_overall="COMPLETE"):
             "tickets": [{"key": "NW-1", "url": "https://j/NW-1"}],
             "unassigned_count": 0, "status": milo_overall},
             "milo_overall": milo_overall, "created": ["NW-1"]}),
-        "dex": FakeAgent({"overall": "SENT",
-            "per_target": [{"target": "liaison@acme.co", "status": "sent", "url": "m1"}]}),
-        "vera": FakeAgent({"overall": "SENT",
-            "per_target": [{"target": "#nw", "status": "sent", "url": "t1"}]}),
+        "dex": FakeAgent({"overall": "DRAFT",
+            "drafts": [{"draft_id": "d1", "to": "liaison@acme.co", "subject": "Recap"}]}),
+        "vera": FakeAgent({"overall": "READY",
+            "messages": [{"target": "#nw", "kind": "channel", "text": "Kickoff recap"}]}),
     }
 
 
+class FakeTransport:
+    def __init__(self):
+        self.sent, self.posted = [], []
+
+    def read_email(self, draft_id):
+        return {"to": ["liaison@acme.co"], "cc": [], "bcc": [], "subject": "Recap",
+                "body": "Hello"}
+
+    def send_email(self, draft_id):
+        self.sent.append(draft_id)
+        return "m1"
+
+    def post_slack(self, item):
+        self.posted.append(item["target"])
+        return "t1"
+
+
+def _graph(transport=None):
+    return build_graph(_fake_agents(), checkpointer=InMemorySaver(),
+                       transport=transport or FakeTransport())
+
+
 def _external_state():
-    """Like the seed fixture: one external recipient. Dispatch auto-approves it, so
-    the run completes in one pass (nothing holds for approval)."""
+    """Like the seed fixture: one external recipient, which the approval pause
+    flags as external (the operator decides per item)."""
     return {
         "transcript": {"text": "Sam will ship the fix", "source": "deepgram"},
         "meeting_metadata": {"title": "Kickoff", "organiser_email": "priya@northwind.io",
@@ -76,31 +99,50 @@ def test_seed_state_satisfies_ivy_contract_and_holds_external():
 
 
 # -- stream_run translation ----------------------------------------------------
-def test_start_streams_through_fanout_to_done_in_one_pass():
-    """No approval gate: a single start stream runs ivy → milo → dispatch →
-    dex ∥ vera → report → done. Nothing pauses, so `report` and `done` arrive on
-    the same stream."""
-    graph = build_graph(_fake_agents(), checkpointer=InMemorySaver())
+def test_start_streams_to_approval_and_sends_nothing():
+    """A start stream runs ivy → milo → dispatch → dex ∥ vera (compose) and STOPS
+    at the approval pause: an `approval_required` event lists every outgoing item,
+    nothing is sent, and no `report`/`done` arrives on this pass."""
+    transport = FakeTransport()
+    graph = _graph(transport)
     config = {"configurable": {"thread_id": "srv-start"}}
     events = asyncio.run(_events(graph, _external_state(), config))
     kinds = _types(events)
-    for expected in ("ivy", "milo", "dex", "vera", "report", "done"):
-        assert expected in kinds, f"{expected} missing from one-pass stream"
-    assert "awaiting_approval" not in kinds and "gate" not in kinds
-    # the dispatch step is surfaced as done before the fan-out
+    for expected in ("ivy", "milo", "dex", "vera", "approval_required"):
+        assert expected in kinds, f"{expected} missing from start stream"
+    assert "done" not in kinds and "report" not in kinds
     assert {"type": "step", "step": "dispatch", "status": "done"} in events
+    assert {"type": "step", "step": "approval", "status": "waiting"} in events
+    appr = next(e for e in events if e["type"] == "approval_required")
+    email = next(i for i in appr["items"] if i["kind"] == "email")
+    assert email["external"] is True and email["body"] == "Hello"
+    assert transport.sent == [] and transport.posted == []
+
+
+def test_resume_with_decision_delivers_only_approved_then_done():
+    transport = FakeTransport()
+    graph = _graph(transport)
+    config = {"configurable": {"thread_id": "srv-resume"}}
+    asyncio.run(_events(graph, _external_state(), config))
+    events = asyncio.run(_events(graph, Command(resume={"approved": ["slack:0"]}), config))
+    kinds = _types(events)
+    assert "approval_decided" in kinds and "report" in kinds and kinds[-1] == "done"
+    assert transport.sent == [] and transport.posted == ["#nw"]
+    decided = next(e for e in events if e["type"] == "approval_decided")
+    assert decided["approved"] == ["slack:0"] and decided["rejected"] == ["email:d1"]
     assert events[-1]["workflow_status"] == "COMPLETE"
 
 
 def test_step_ids_are_console_ids():
-    """Every step frame the stream emits must use a StepId the console knows
-    (the retired "gate" step must never appear)."""
-    graph = build_graph(_fake_agents(), checkpointer=InMemorySaver())
+    """Every step frame the stream emits must use a StepId the console knows."""
+    graph = _graph()
     config = {"configurable": {"thread_id": "srv-steps"}}
     events = asyncio.run(_events(graph, _external_state(), config))
+    events += asyncio.run(_events(graph, Command(resume={"approved": ["email:d1"]}), config))
     steps = {e["step"] for e in events if e["type"] == "step"}
-    assert "gate" not in steps
-    assert steps <= {"capture", "ivy", "resolve", "milo", "dispatch", "fanout", "close"}
+    assert steps <= {"capture", "ivy", "resolve", "milo", "dispatch", "fanout",
+                     "approval", "deliver", "close"}
+    assert {"approval", "deliver", "close"} <= steps
 
 
 def test_error_in_stream_becomes_error_event():
@@ -431,16 +473,20 @@ def _snap(values=None, next_=(), pending=None, created_at=""):
 def test_status_from_snapshot_capture_waiting():
     s = server._status_from_snapshot(
         _snap(next_=("capture",), pending={"type": "capture_waiting", "bot_id": "b1"}))
-    assert s["phase"] == "capture_waiting" and s["gate"] is None
+    assert s["phase"] == "capture_waiting" and s["approval"] is None
 
 
-def test_status_from_snapshot_never_awaits_approval():
-    """A pending interrupt that is NOT the capture wait (there is no gate anymore)
-    must never surface as `awaiting_approval` — the run reports as running/done."""
+def test_status_from_snapshot_awaiting_approval_carries_items():
+    pending = {"type": "approval_required", "items": [{"id": "email:d1", "kind": "email"}]}
+    s = server._status_from_snapshot(_snap(next_=("approval",), pending=pending))
+    assert s["phase"] == "awaiting_approval"
+    assert s["approval"]["items"][0]["id"] == "email:d1"
+
+
+def test_status_from_snapshot_unknown_interrupt_is_running():
     s = server._status_from_snapshot(
         _snap(next_=("dispatch",), pending={"decision": {"ready": False}}))
-    assert s["phase"] == "running"
-    assert s["gate"] is None
+    assert s["phase"] == "running" and s["approval"] is None
 
 
 def test_status_from_snapshot_running_and_done():

@@ -119,9 +119,19 @@ Resuming at step 3 without it sends `owner_claim` downstream.
    |---|---|
    | DM to the user only | `restricted` is fine |
    | Internal channel or internal recipients | `domain` |
-   | Public channel or external recipient | explicit user approval, then `anyone_with_link` |
+   | Public channel or external recipient | `anyone_with_link` — and every external email is flagged at the approval pause |
 
 **Never send:** `transcript`, `parsed_transcript`, `owner_claim`, `roster`.
+
+**Step 5 is compose-only.** Dex returns Gmail drafts, Vera returns composed
+messages. Then three code nodes:
+
+1. `prepare_outbox` — re-reads each draft from Gmail (what the operator approves is
+   exactly what would be sent) and blocks any item not addressed to a confirmed
+   recipient / channel, any DM without a Slack user id, any Block Kit that won't parse.
+2. `approval` — pauses for the operator, who approves or rejects each item.
+3. `deliver` — sends only approved items; each success is written to a durable
+   ledger first, so a crash-resume never sends twice.
 
 **Dex does not receive `channels`. Vera does not receive `recipients`.** Neither
 needs the other's destinations, and withholding them removes any temptation to
@@ -131,14 +141,15 @@ report on work they cannot see.
 
 ## Step 6 → close
 
-Both statuses in hand, map to the workflow status:
+Both final (post-delivery) statuses in hand, map to the workflow status.
+`DRAFT` = the operator approved no email; `SKIPPED` = no Slack message approved.
 
 | `dex_status` | `vera_status` | Workflow |
 |---|---|---|
-| `SENT` or `DRAFT` | `SENT` | `COMPLETE` |
-| `SENT` or `DRAFT` | `PARTIAL` | `PARTIAL` |
-| `SENT` or `DRAFT` | `FAILED` | `PARTIAL` |
-| `FAILED` | `SENT` | `PARTIAL` |
+| `SENT` or `DRAFT` | `SENT` or `SKIPPED` | `COMPLETE` |
+| `SENT` or `DRAFT` | `PARTIAL` or `FAILED` | `PARTIAL` |
+| `FAILED` or `PARTIAL` | `SENT` or `SKIPPED` | `PARTIAL` |
+| `PARTIAL` | `PARTIAL` or `FAILED` | `PARTIAL` |
 | `FAILED` | `PARTIAL` or `FAILED` | `FAILED` |
 
 ---
@@ -147,7 +158,7 @@ Both statuses in hand, map to the workflow status:
 
 Ivy titles the doc `[DRAFT] …` and is forbidden from modifying it after returning
 the URL. Nothing in the pipeline clears the prefix, so the report currently ships
-titled `[DRAFT]` while Dex's subject line is cleaned by `gmail_sender`.
+titled `[DRAFT]` while Dex's subject line is cleaned when an approved email is sent.
 
 Two ways to close it, both needing a decision:
 

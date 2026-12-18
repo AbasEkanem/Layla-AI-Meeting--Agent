@@ -102,3 +102,44 @@ def resolve_channel(client, channel: str) -> str:
     raise SlackAuthError(
         f"Channel '#{channel}' not found. Check the name or add the bot to the workspace."
     )
+
+
+# ── Delivery (CODE ONLY — never exposed to a model as a tool) ────────────────
+# Vera composes messages; she holds no tool that posts. The graph's deliver node
+# posts ONLY the messages the operator approved. See orchestration/outbox.py.
+
+def post_message(channel: str, text: str, blocks_json: str = "",
+                 thread_ts: str | None = None) -> tuple[str, str]:
+    """Post to a channel the bot is ALREADY in (never joins). Returns (channel_id, ts)."""
+    import json  # noqa: PLC0415
+
+    client = slack_client()
+    channel_id = resolve_channel(client, channel)
+    if not is_bot_in_channel(client, channel_id):
+        raise SlackAuthError(f"not_in_channel: the bot is not a member of '{channel}'")
+    kwargs: dict = {"channel": channel_id, "text": text}
+    if blocks_json:
+        kwargs["blocks"] = json.loads(blocks_json)
+    if thread_ts:
+        kwargs["thread_ts"] = thread_ts
+    resp = client.chat_postMessage(**kwargs)
+    return channel_id, str(resp["ts"])
+
+
+def send_dm(user_id: str, text: str) -> tuple[str, str]:
+    """Plain-text DM to a Slack user id. Returns (dm_channel_id, ts)."""
+    if not user_id or user_id[:1] not in ("U", "W"):
+        raise SlackAuthError(f"'{user_id}' is not a Slack user id")
+    client = slack_client()
+    conv = client.conversations_open(users=[user_id])
+    dm_channel = conv["channel"]["id"]
+    resp = client.chat_postMessage(channel=dm_channel, text=text)
+    return dm_channel, str(resp["ts"])
+
+
+def permalink(channel_id: str, ts: str) -> str | None:
+    """Best-effort permanent URL for a posted message (None on failure)."""
+    try:
+        return slack_client().chat_getPermalink(channel=channel_id, message_ts=ts)["permalink"]
+    except Exception:  # noqa: BLE001
+        return None

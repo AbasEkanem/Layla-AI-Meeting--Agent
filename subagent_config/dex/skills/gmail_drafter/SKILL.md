@@ -1,8 +1,8 @@
 ---
 name: gmail_drafter
 description: >
-  Use when Dex needs to compose the meeting summary email before sending.
-  Do NOT send — that is gmail_sender. Always draft first.
+  Use when Dex needs to compose the meeting summary email.
+  Dex only drafts: he has no tool that sends. The operator approves each draft.
   Do NOT infer a recipient; an unconfirmed list is a hold.
 ---
 
@@ -13,7 +13,9 @@ description: >
 3. Render `references/email_template.md`.
 4. Prefix the subject with `[DRAFT]`.
 5. BCC the user.
-6. Return the draft for approval. Do not send.
+6. Report every draft in `drafts` (`draft_id`, `to`, `subject`). That is all Dex does: the
+   operator reviews each draft — read back from Gmail, exactly as it would go out — and
+   only the ones they approve are sent, by Layla's code, after you have finished.
 
 ## Per-recipient scoping
 
@@ -25,7 +27,8 @@ their name in a list of thirty rows usually does not.
 
 ## Hard rules
 
-- Never send. `gmail_sender` sends, and only on explicit approval from Layla or the user.
+- Never send — you cannot. Sending is code-owned and happens only for drafts the operator approves.
+- A draft addressed to anyone outside `recipients` (BCC may also carry the user) is blocked before the operator ever sees an approve button.
 - Always BCC the user.
 - Link to the report. Never inline the full content — the doc is the source of truth and it can be corrected after the fact; an email cannot.
 - Address recipients from `recipients` only. Never from `owner_claim`, and never an address assembled from a display name.

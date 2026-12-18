@@ -11,11 +11,10 @@ Layla.AI is a **multi-agent post-meeting automation system** built on
 handoff is checkpointed, so a crash resumes at the step it died on rather than
 from scratch.
 
-> **Project status: under active construction.** The capture layer, all four
-> subagents' tools, the memory layer, the OAuth bootstrap, and the test suite are
-> built. The orchestrator entrypoint (`LAYLA.py`) is currently an imports-only
-> scaffold — nothing runs end-to-end *yet*. See [Project status](#project-status)
-> for the honest built-vs-missing breakdown.
+> **Project status:** the deterministic orchestration graph (`orchestration/`), the
+> FastAPI serving layer (`server.py`) and the Next.js operator console (`frontend/`)
+> run end-to-end. Every email and Slack message waits for the operator's per-item
+> approval. See [Project status](#project-status).
 
 ---
 
@@ -26,9 +25,10 @@ from scratch.
 2. **Ivy** writes a six-section Google Doc report with an action-item table.
 3. **Layla** resolves spoken names to real email addresses against the roster.
 4. **Milo** turns resolved action items into Jira tickets.
-5. **Dex** drafts a follow-up email (Gmail) and any Google Forms — *draft-first,
-   never sent without approval*.
-6. **Vera** posts a Slack Block Kit summary to the right channel.
+5. **Dex** drafts a follow-up email (Gmail) and any Google Forms, and **Vera**
+   composes a Slack Block Kit summary — *compose-only: neither can send*.
+6. **The operator approves** each email and each Slack message; code sends only
+   the approved ones.
 
 ---
 
@@ -55,18 +55,24 @@ loaded, `SKILL.md` on invocation, `references/` on demand).
 
 ## The pipeline (steps 0–6)
 
+The flow is a deterministic LangGraph `StateGraph` (`orchestration/graph.py`): code
+owns the order, identity resolution and every send; the LLM agents only do the work
+inside their step and return typed results.
+
 ```
-Step 0   Capture: meeting bot / Deepgram → transcript,  Google Calendar → roster
-Step 1   Layla → Ivy        (transcript dispatched)
-Step 2   Ivy → Layla        (doc URL + raw action items)
-Step 2b  Layla only         (identity resolution: spoken name → roster email)
-Step 3   Layla → Milo       (resolved items + doc URL)
-Step 4   Milo → Layla       (ticket summary)
-Step 5   Layla → Dex ∥ Vera (parallel fan-out)
-Step 6   Dex ∥ Vera → Layla (status reports → COMPLETE / PARTIAL / FAILED)
+Step 0   capture        Attendee bot / Deepgram → transcript,  Google Calendar → roster
+Step 1-2 ivy            transcript → Google Doc + raw action items
+Step 2b  resolve (code) spoken name → roster email (unmatched → unassigned)
+Step 3-4 milo           resolved items → Jira tickets
+Step 5   dispatch (code)  Milo COMPLETE + recipients + channels? else close, nothing drafted
+         dex ∥ vera       COMPOSE ONLY: Gmail drafts + Slack messages (no send tools)
+         prepare_outbox   (code) re-read each draft from Gmail; block unconfirmed destinations
+         approval         ⏸ interrupt — the operator approves / rejects EACH item
+         deliver          (code) send only approved items; durable ledger prevents double-sends
+Step 6   close          final status + Layla's report and memory
 ```
 
-A checkpoint is written at every hop.
+A checkpoint is written at every hop, so a crash resumes at the step it died on.
 
 ---
 
@@ -80,8 +86,13 @@ Several rules follow from that:
   roster — can own a ticket or receive an email. Unknown attendee → unassigned.
 - **Speaker anonymization.** Attacker-settable display names from the meeting bot
   are stripped to `Speaker N` before the transcript is shaped.
-- **Draft-first.** Dex never sends without explicit approval; drafts carry a
-  `[DRAFT]` prefix until approved.
+- **Nothing leaves without approval — enforced in code.** Dex and Vera hold no
+  tool that sends. The graph pauses at `approval` with every email (read back from
+  Gmail, exactly as it would be sent) and every Slack message; only items the
+  operator ticks are delivered, by code. Drafts not addressed to a confirmed
+  recipient/channel are blocked before the operator ever sees them.
+- **No invented identities.** With no calendar match, diarized speakers become
+  attendees *without* email addresses — no ticket owner or email recipient is made up.
 - **Never guess.** Ambiguous Jira project → hold and ask, don't pick one.
 - **Prompt-injection guard (MEM-01).** Long-term memory writes run through
   `guardrails/input_guard.py::contains_injection` first, so a transcript can't
@@ -254,9 +265,11 @@ security or correctness hole:
 | Long-term memory (langmem, 2 namespaces, MEM-01 guard) | ✅ Built |
 | Prompt-injection guard (`guardrails/`) | ✅ Built |
 | Test suite | ✅ Green |
-| **`LAYLA.py` orchestrator** (build agent, checkpointer, step 0–6 loop) | 🔴 Imports-only scaffold — being wired |
-| `langgraph.json`, `loadenv.py` | 🟡 Stubs |
-| End-to-end run | 🔴 Not yet — no scheduler connects `capture/` to the pipeline |
+| Deterministic orchestration graph (`orchestration/`) + `LAYLA.py` wiring | ✅ Built |
+| Operator approval of every email / Slack message (code-enforced) | ✅ Built |
+| FastAPI serving layer (`server.py`) + Next.js operator console | ✅ Built |
+| Live capture: bot dispatch → interrupt → background poller resume | ✅ Built |
+| Gemini Notes trigger loop (`docs/GEMINI_NOTES_LOOP_PLAN.md`) | 🟡 Planned |
 
 "Built" means real code gated on runtime credentials, not that credentials exist.
 Nothing runs end-to-end until the orchestrator entrypoint is wired.

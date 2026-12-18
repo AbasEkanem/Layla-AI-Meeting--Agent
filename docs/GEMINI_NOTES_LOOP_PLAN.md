@@ -26,8 +26,44 @@ Shift Layla.AI so **Google Meet Gemini Notes ("Take notes for me")** is the prim
 |---|---|---|
 | Event detection | Calendar + Drive/Docs polling loop | Reuses existing `calendar.readonly`, `drive`, `documents` OAuth scopes; zero GCP Pub/Sub or public webhook setup. |
 | Capture mode | Dual-mode (Gemini Notes primary; Attendee.dev kept for live presence & non-Meet/ad-hoc fallback) | Preserves `POST /run` (`meeting_url`) while making Gemini Notes the authoritative source of truth. |
-| Ivy behavior | Reuse Gemini Notes Doc directly (extract action items only, no second Doc) | Avoids duplicate meeting Docs while keeping `IvyResult` and all downstream contracts intact. |
-| Trigger scope | Auto-trigger for all ended Calendar meetings with finalized Gemini Notes (deduplicated) | Fully autonomous post-meeting pipeline with store-backed idempotency. |
+| Ivy behavior | Reuse Gemini Notes Doc directly (extract action items only, no second Doc) — **with NO Drive/Docs tools, and `doc_url` set by code** (see §0) | Avoids duplicate meeting Docs while keeping `IvyResult` and all downstream contracts intact. |
+| Trigger scope | Auto-trigger ended Calendar meetings with finalized Gemini Notes — **only when `GOOGLE_NOTES_AUTO_TRIGGER=true` (default `false`) and the event matches an allowlist**; every run still pauses at the operator approval step (see §0) | Autonomous capture/ticketing, but nothing is emailed or posted without per-item approval. |
+
+---
+
+## 0. Review amendments (2026-12-18) — these override anything below
+
+The pipeline now has a **code-enforced operator approval step** before anything
+leaves the building: Dex/Vera only compose, `prepare_outbox` re-reads every draft and
+blocks unconfirmed destinations, `approval` interrupts for a per-item decision, and
+`deliver` sends only approved items (see `orchestration/outbox.py`). This plan must
+keep that guarantee and adds these fixes:
+
+1. **Auto-trigger never sends.** Auto-triggered runs stop at the `approval` interrupt
+   like every other run. Gate the poller behind `GOOGLE_NOTES_AUTO_TRIGGER` (default
+   **false**) plus an event allowlist (e.g. a `#layla` tag in the event description or
+   an allowed-calendars list). The console currently follows ONE thread (cookie), so
+   auto-triggered runs need a "Pending approvals" view built on `GET /runs`
+   (`phase == "awaiting_approval"`) before this ships.
+2. **Ivy doc-reuse mode holds no Drive/Docs tools.** In Branch B Ivy only extracts
+   action items from the (untrusted) transcript — compile a tool-less Ivy variant, so an
+   injected transcript can never share/delete/edit someone else's doc. `apply_ivy`
+   sets `doc_url = existing_doc_url` **in code**; never ask the model to echo it.
+3. **Exact doc matching only.** Use the Gemini doc attached to the calendar event. The
+   Drive fallback may accept a doc only on an exact event match (event id / exact title
+   + time window with a single candidate); otherwise skip and log. Never "best guess" —
+   the wrong notes would mean tickets and emails about the wrong meeting.
+4. **Dedup by checkpoint, not by a flag.** Derive `thread_id` deterministically from
+   `meeting_id`, then ask the checkpointer: thread finished → skip; thread exists but
+   unfinished → leave it (it is parked at approval or will be resumed); no thread →
+   start. `PROCESSED_MEETINGS_NS` becomes a cache of that answer, not the source of truth.
+5. **Never widen sharing on a Gemini doc.** We don't own it. Report its sharing level
+   (`inspect_doc_sharing`); the approval panel already warns when recipients may not
+   be able to open the link.
+6. **Fallback wording.** The bot-tracked fallback is the **Attendee** transcript
+   (`fetch_transcript`), not Deepgram. Gemini Notes need a Workspace edition that
+   includes "Take notes for me" — treat "never appears" as a quiet skip.
+7. OAuth scopes already cover this (`calendar.readonly`, `drive`, `documents`) — no new consent.
 
 ---
 
@@ -153,11 +189,11 @@ When a user manually starts a meeting with `POST /run` + `meeting_url` (Attendee
 
 #### 3.11 Environment Variables (`.env` / `README.md`)
 Document new optional configuration keys with safe defaults:
-- `GOOGLE_NOTES_AUTO_TRIGGER` (`true`) — enable/disable the background Gemini Notes event loop.
+- `GOOGLE_NOTES_AUTO_TRIGGER` (`false`) — enable/disable the background Gemini Notes event loop (see §0.1).
 - `GOOGLE_NOTES_POLL_INTERVAL_S` (`60`) — polling cadence for ended meetings & Drive/Docs checks.
 - `GOOGLE_NOTES_LOOKBACK_MINUTES` (`180`) — how far back to inspect ended Calendar events.
 - `GOOGLE_NOTES_SETTLE_SECONDS` (`60`) — required `modifiedTime` quiet period before considering Gemini done.
-- `GEMINI_NOTES_PREFERRED` (`true`) & `GEMINI_NOTES_GRACE_SECONDS` (`300`) — wait window for Gemini Notes on bot-tracked runs before falling back to Deepgram.
+- `GEMINI_NOTES_PREFERRED` (`true`) & `GEMINI_NOTES_GRACE_SECONDS` (`300`) — wait window for Gemini Notes on bot-tracked runs before falling back to the Attendee transcript.
 - Existing `LAYLA_STANDUP_CHANNELS` and `JIRA_DEFAULT_PROJECT` continue to govern Slack targets and Jira routing for auto-triggered runs.
 
 ---

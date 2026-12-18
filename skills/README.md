@@ -53,7 +53,6 @@ Each value has exactly one producer. Everyone else reads it.
 | Milo | `priority_mapper` | `priority_table.md` |
 | Milo | `jira_ticket_creator` | `ticket_schema.md` |
 | Dex | `gmail_drafter` | `email_template.md` |
-| Dex | `gmail_sender` | — |
 | Dex | `google_form_creator` | `form_templates.md` |
 | Vera | `channel_routing` | `routing_table.md` |
 | Vera | `block_kit_composer` | `block_kit_template.md` |
