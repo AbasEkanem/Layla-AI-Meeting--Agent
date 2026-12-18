@@ -1,0 +1,239 @@
+@import "tailwindcss";
+
+/* Tell Tailwind v4 to use the .dark class strategy, not @media prefers-color-scheme */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-bg: rgb(var(--bg) / <alpha-value>);
+  --color-side: rgb(var(--side) / <alpha-value>);
+  --color-panel: rgb(var(--panel) / <alpha-value>);
+  --color-raised: rgb(var(--raised) / <alpha-value>);
+  --color-ink: rgb(var(--ink) / <alpha-value>);
+  --color-mute: rgb(var(--mute) / <alpha-value>);
+  --color-faint: rgb(var(--faint) / <alpha-value>);
+  --color-accent: rgb(var(--accent) / <alpha-value>);
+  --font-family-sans: var(--font-inter), system-ui, sans-serif;
+  --animate-marquee: marquee 40s linear infinite;
+}
+
+:root {
+  --bg: 247 246 251;
+  --side: 238 237 246;
+  --panel: 255 255 255;
+  --raised: 229 228 240;
+  --ink: 20 19 28;
+  --mute: 93 92 112;
+  --faint: 154 153 173;
+  --accent: 37 99 235;
+}
+
+.dark {
+  --bg: 8 9 16;
+  --side: 10 13 22;
+  --panel: 12 15 25;
+  --raised: 22 27 42;
+  --ink: 238 241 250;
+  --mute: 134 142 165;
+  --faint: 78 85 108;
+  --accent: 47 111 237;
+}
+
+body {
+  background-color: rgb(var(--bg));
+  color: rgb(var(--ink));
+  font-family: var(--font-inter), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── Design tokens ───────────────────────────────────────────────────── */
+:root {
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+
+  /* Type scale */
+  --text-xs:   11px;
+  --text-sm:   13px;
+  --text-base: 15px;
+  --text-md:   15px;
+  --text-lg:   18px;
+  --text-xl:   20px;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", monospace;
+
+  /* Radius */
+  --radius-sm:   6px;
+  --radius-md:   10px;
+  --radius-lg:   14px;
+  --radius-xl:   18px;
+  --radius-full: 9999px;
+
+  /* Shadows */
+  --shadow-1: 0 1px 3px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-2: 0 4px 12px rgb(0 0 0 / 0.10), 0 2px 4px rgb(0 0 0 / 0.06);
+
+  /* Surface / border hierarchy (light) */
+  --surface:        rgb(255 255 255);
+  --surface-2:      rgb(247 246 251);
+  --surface-3:      rgb(238 237 246);
+  --border:         rgb(229 228 240);
+  --border-strong:  rgb(200 198 220);
+
+  /* Text hierarchy (light) */
+  --text:      rgb(20 19 28);
+  --text-dim:  rgb(80 79 99);
+  --text-mute: rgb(120 118 140);
+
+  /* Status colors */
+  --ok:        rgb(22 163 74);
+  --ok-quiet:  rgb(220 252 231);
+  --warn:      rgb(202 138 4);
+  --warn-quiet:rgb(254 249 195);
+  --bad:       rgb(220 38 38);
+  --bad-quiet: rgb(254 226 226);
+  --info:      rgb(59 130 246);
+  --info-quiet:rgb(219 234 254);
+
+  /* Accent — `--accent` stays as RGB channels (see :root above) for
+     rgb(var(--accent)); `--accent-c` is the ready-to-use colour. */
+  --accent-c:     rgb(var(--accent));
+  --accent-quiet: rgb(var(--accent) / 0.15);
+  --accent-hover: rgb(29 78 216);
+  --on-accent:    rgb(255 255 255);
+  --focus:        rgb(37 99 235);
+}
+
+.dark {
+  /* Surface / border hierarchy (dark) */
+  --surface:        rgb(12 15 25);
+  --surface-2:      rgb(17 21 34);
+  --surface-3:      rgb(24 29 46);
+  --border:         rgb(26 31 46);
+  --border-strong:  rgb(42 49 70);
+
+  /* Text hierarchy (dark) */
+  --text:      rgb(238 241 250);
+  --text-dim:  rgb(160 168 190);
+  --text-mute: rgb(110 118 142);
+
+  /* Status colors (dark) */
+  --ok:        rgb(34 197 94);
+  --ok-quiet:  rgb(20 83 45);
+  --warn:      rgb(234 179 8);
+  --warn-quiet:rgb(78 60 10);
+  --bad:       rgb(248 113 113);
+  --bad-quiet: rgb(127 29 29);
+  --info:      rgb(96 165 250);
+  --info-quiet:rgb(23 37 84);
+
+  /* Accent (channels live in .dark above; re-resolve the full colour) */
+  --accent-c:     rgb(var(--accent));
+  --accent-quiet: rgb(var(--accent) / 0.15);
+  --accent-hover: rgb(96 150 255);
+}
+
+
+:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 2px;
+}
+
+@keyframes marquee {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-100%); }
+}
+
+/* ── Markdown prose ──────────────────────────────────────────────────── */
+.md { font-size: inherit; line-height: 1.65; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child  { margin-bottom: 0; }
+.md p  { margin: 0 0 12px; }
+.md h1, .md h2, .md h3, .md h4 { margin: 24px 0 12px; line-height: 1.25; }
+.md h1 { font-size: 20px; }
+.md h2 { font-size: 17px; }
+.md h3 { font-size: 15px; }
+.md ul, .md ol { margin: 0 0 12px; padding-left: 24px; }
+.md li { margin: 4px 0; }
+.md li::marker { color: rgb(var(--faint)); }
+.md a  { color: rgb(var(--accent)); text-decoration: underline; text-underline-offset: 2px; }
+.md strong { font-weight: 600; }
+.md hr { border: none; border-top: 1px solid rgb(var(--raised)); margin: 16px 0; }
+.md blockquote { margin: 0 0 12px; padding: 4px 16px; border-left: 3px solid rgb(var(--raised)); color: rgb(var(--mute)); }
+.md :not(pre) > code { font-family: ui-monospace, monospace; font-size: 0.9em; background: rgb(var(--raised)); border-radius: 4px; padding: 0.1em 0.4em; }
+.md table { width: 100%; border-collapse: collapse; margin: 0 0 12px; font-size: 13px; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid rgb(var(--raised)); padding: 8px 12px; text-align: left; }
+.md th { background: rgb(var(--raised)); font-weight: 600; }
+
+/* ── Code blocks ─────────────────────────────────────────────────────── */
+.md-codewrap { position: relative; margin: 0 0 12px; }
+.md-codewrap pre { margin: 0; overflow-x: auto; padding: 16px; background: rgb(var(--raised)); border-radius: 10px; }
+.md-codewrap pre code { font-family: ui-monospace, monospace; font-size: 13px; line-height: 1.6; background: none; border: 0; padding: 0; }
+.md-copy {
+  position: absolute; top: 8px; right: 8px;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 8px; font-size: 12px; font-weight: 600;
+  color: rgb(var(--mute)); background: rgb(var(--panel));
+  border: 1px solid rgb(var(--raised)); border-radius: 6px;
+  opacity: 0; transition: opacity 0.15s ease, color 0.15s ease;
+}
+.md-codewrap:hover .md-copy, .md-copy:focus-visible { opacity: 1; }
+.md-copy:hover { color: rgb(var(--ink)); }
+.md-copy.copied { color: #37d399; opacity: 1; }
+
+/* ── Highlight.js tokens ─────────────────────────────────────────────── */
+.hljs { color: rgb(var(--ink)); background: transparent; }
+.hljs-comment, .hljs-quote { color: rgb(var(--faint)); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type, .hljs-name { color: rgb(var(--accent)); }
+.hljs-string, .hljs-attr, .hljs-addition { color: #37d399; }
+.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-meta { color: #fbbf24; }
+.hljs-title, .hljs-built_in, .hljs-attribute { color: #60a5fa; }
+.hljs-variable, .hljs-tag, .hljs-deletion { color: #f87171; }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }
+
+/* ── Global button primitives ─────────────────────────────────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 18px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn-primary {
+  background: var(--accent-c);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+.btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+.btn-primary:active:not(:disabled) { filter: brightness(0.95); }
+
+.btn-secondary {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+.btn-secondary:hover:not(:disabled) { background: var(--surface); border-color: var(--border-strong); }
+
+.btn-lg { padding: 11px 22px; font-size: 14px; border-radius: 12px; }
+
+/* ── Animations ───────────────────────────────────────────────────────── */
+@keyframes blink {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}

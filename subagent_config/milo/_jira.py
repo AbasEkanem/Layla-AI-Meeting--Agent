@@ -8,9 +8,10 @@ All three credentials are required; the client raises JiraAuthError with setup
 guidance if any are missing.
 
 Environment variables (names only; values live in .env, which is gitignored):
-  JIRA_URL         Atlassian base URL  e.g. https://yourorg.atlassian.net
-  JIRA_EMAIL       Atlassian account email
-  JIRA_API_TOKEN   API token from https://id.atlassian.com/manage-profile/security
+  JIRA_URL              Atlassian base URL  e.g. https://yourorg.atlassian.net
+  JIRA_EMAIL            Atlassian account email
+  JIRA_API_TOKEN        API token from https://id.atlassian.com/manage-profile/security
+  JIRA_DEFAULT_PROJECT  (optional) fallback project key when create is called without one
 """
 
 from __future__ import annotations
@@ -21,6 +22,12 @@ import re
 JIRA_URL = os.getenv("JIRA_URL", "")
 JIRA_EMAIL = os.getenv("JIRA_EMAIL", "")
 JIRA_API_TOKEN = os.getenv("JIRA_API_TOKEN", "")
+
+# Optional operator-configured default project key. When set, Milo may create
+# tickets without passing an explicit project_key — create_jira_issue falls back
+# to this. A configured default is an explicit operator choice, NOT a guess, so
+# it satisfies C7 ("never guess the project") rather than violating it.
+DEFAULT_PROJECT = os.getenv("JIRA_DEFAULT_PROJECT", "")
 
 # Fixed labels applied to every Layla-generated ticket (Milo C3).
 LAYLA_LABELS: list[str] = ["layla-generated", "meeting-action-item"]
@@ -43,6 +50,16 @@ def is_field_error(exc: Exception) -> bool:
         tok in msg
         for tok in ("customfield", "epic", "field", "cannot be set", "unknown", "screen")
     )
+
+
+def is_priority_error(exc: Exception) -> bool:
+    """Did Jira reject the create because the priority value isn't valid here?
+
+    Priority schemes vary per instance — many Jira Cloud sites use the default
+    Highest/High/Medium/Low/Lowest and have no 'Critical' — so a rejected priority
+    should drop the field and retry rather than sink an otherwise-valid ticket.
+    """
+    return "priority" in str(exc).lower()
 
 
 class JiraAuthError(RuntimeError):
@@ -151,6 +168,20 @@ def map_priority(priority_signal: str | None) -> str:
         if any(_signal_matches(needle, kw) for kw in keywords):
             return level
     return "Medium"
+
+
+# Milo grades priority with its own vocabulary (Critical/High/Medium/Low, above).
+# Jira Cloud's DEFAULT scheme instead names the top tier "Highest" and has no
+# "Critical", so send a translated name on the wire. High/Medium/Low exist in the
+# default scheme and pass through unchanged. If an instance rejects even this,
+# create_jira_issue drops the priority field and retries, so a non-standard scheme
+# never sinks the ticket.
+_JIRA_PRIORITY_ALIAS = {"Critical": "Highest"}
+
+
+def to_jira_priority(name: str) -> str:
+    """Translate Milo's internal priority name to this Jira instance's likely name."""
+    return _JIRA_PRIORITY_ALIAS.get(name, name)
 
 
 # ── Idempotency ───────────────────────────────────────────────────────────────

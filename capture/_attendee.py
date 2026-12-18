@@ -9,7 +9,8 @@ This module is transport only — it reasons about nothing (routing_map.md, step
 
 API contract (verified against attendee-labs/attendee source, API v1):
   - Auth:       Authorization: Token <ATTENDEE_API_KEY>
-  - Dispatch:   POST /api/v1/bots            {"meeting_url", "bot_name"}      -> {"id", "state", ...}
+  - Dispatch:   POST /api/v1/bots            {"meeting_url", "bot_name",
+                  "bot_image"?: {"type": "image/png", "data": "<base64 PNG>"}}  -> {"id", "state", ...}
   - Poll:       GET  /api/v1/bots/{id}       -> {"state", "transcription_state", ...}
   - Transcript: GET  /api/v1/bots/{id}/transcript
                   -> [ { "speaker_name", "speaker_uuid", "speaker_is_host",
@@ -31,6 +32,7 @@ Environment variables (names only; values live in .env, which is gitignored):
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import time
@@ -42,6 +44,42 @@ _log = logging.getLogger(__name__)
 ATTENDEE_API_KEY = os.getenv("ATTENDEE_API_KEY", "")
 ATTENDEE_API_BASE = os.getenv("ATTENDEE_API_BASE", "https://app.attendee.dev").rstrip("/")
 DEFAULT_BOT_NAME = os.getenv("ATTENDEE_BOT_NAME", "Layla")
+
+# Bot avatar. Attendee shows a letter avatar (e.g. "L") unless the dispatch
+# carries a `bot_image` object {"type": "image/png", "data": "<base64 PNG>"} --
+# image/png only. We ship Layla's neural-logo mark as that avatar. The path is
+# overridable; capture/ is one level under the repo root where assets/ lives.
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_BOT_IMAGE_PATH = os.getenv(
+    "ATTENDEE_BOT_IMAGE_PATH", os.path.join(_REPO_ROOT, "assets", "layla-logo.png")
+)
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_BOT_IMAGE: dict | None = None
+_BOT_IMAGE_LOADED = False
+
+
+def _load_bot_image(path: str = DEFAULT_BOT_IMAGE_PATH) -> dict | None:
+    """Return the bot avatar as Attendee's `bot_image` object, or None if there
+    is none to send. Read + base64-encoded once and cached (the default path);
+    a missing or non-PNG file degrades to no avatar -- the bot still joins, just
+    with Attendee's default letter avatar, rather than failing the dispatch."""
+    global _BOT_IMAGE, _BOT_IMAGE_LOADED
+    if _BOT_IMAGE_LOADED and path == DEFAULT_BOT_IMAGE_PATH:
+        return _BOT_IMAGE
+    result: dict | None = None
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        if data[:8] == _PNG_MAGIC:
+            result = {"type": "image/png", "data": base64.b64encode(data).decode("ascii")}
+        else:
+            _log.warning("Attendee bot image at %s is not a PNG; joining without an avatar", path)
+    except OSError as e:
+        _log.warning("Attendee bot image unavailable (%s); joining without an avatar", e)
+    if path == DEFAULT_BOT_IMAGE_PATH:
+        _BOT_IMAGE, _BOT_IMAGE_LOADED = result, True
+    return result
 
 # Source label for the transcript object. The schema fixes this to "deepgram";
 # Attendee must be configured to transcribe via Deepgram for it to be literally
@@ -62,14 +100,15 @@ class AttendeeError(RuntimeError):
 
 
 def _headers() -> dict:
-    if not ATTENDEE_API_KEY:
+    key = ATTENDEE_API_KEY or os.getenv("ATTENDEE_API_KEY", "").strip()
+    if not key:
         msg = (
             "ATTENDEE_API_KEY is not set. Create an API key in your Attendee "
             "instance and add it to .env (ATTENDEE_API_BASE defaults to "
             "https://app.attendee.dev; set it to your self-hosted URL)."
         )
         raise AttendeeError(msg)
-    return {"Authorization": f"Token {ATTENDEE_API_KEY}", "Content-Type": "application/json"}
+    return {"Authorization": f"Token {key}", "Content-Type": "application/json"}
 
 
 def _url(path: str) -> str:
@@ -97,12 +136,21 @@ def _request(method: str, path: str, *, json: dict | None = None, what: str) -> 
 
 # ── Bot lifecycle ─────────────────────────────────────────────────────────────
 
-def dispatch_bot(meeting_url: str, bot_name: str | None = None) -> str:
+def dispatch_bot(
+    meeting_url: str,
+    bot_name: str | None = None,
+    *,
+    bot_image: dict | None = None,
+) -> str:
     """Send an Attendee bot to a meeting. Returns the bot id.
 
     Args:
         meeting_url: The Google Meet / Zoom / Teams link (from the calendar event).
         bot_name:    Display name the bot joins under (default ATTENDEE_BOT_NAME / "Layla").
+        bot_image:   Attendee `bot_image` object to override the default avatar;
+                     when omitted, the bundled neural-logo mark is used so the bot
+                     joins with Layla's brand avatar instead of a letter avatar.
+                     Pass {} explicitly to force the default letter avatar.
 
     Raises:
         AttendeeError: credentials missing, invalid URL, or the API rejected the dispatch.
@@ -110,11 +158,15 @@ def dispatch_bot(meeting_url: str, bot_name: str | None = None) -> str:
     if not meeting_url or "://" not in meeting_url:
         raise AttendeeError(f"'{meeting_url}' is not a valid meeting URL.")
     body = {"meeting_url": meeting_url, "bot_name": bot_name or DEFAULT_BOT_NAME}
+    image = bot_image if bot_image is not None else _load_bot_image()
+    if image:
+        body["bot_image"] = image
     data = _request("POST", "bots", json=body, what="dispatch_bot")
     bot_id = data.get("id") if isinstance(data, dict) else None
     if not bot_id:
         raise AttendeeError(f"Attendee dispatch returned no bot id: {data}")
-    _log.info("attendee.dispatch_bot bot_id=%s url=%s", bot_id, meeting_url)
+    _log.info("attendee.dispatch_bot bot_id=%s url=%s avatar=%s",
+              bot_id, meeting_url, bool(image))
     return str(bot_id)
 
 

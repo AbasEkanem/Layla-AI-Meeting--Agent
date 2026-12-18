@@ -27,6 +27,7 @@ from ._attendee import (
 )
 from ._calendar import (
     build_meeting_metadata,
+    build_pre_session_metadata,
     build_roster,
     conference_uri,
     get_lead_time_seconds,
@@ -44,6 +45,7 @@ __all__ = [
     # Calendar-watcher tool
     "poll_upcoming_meetings",
     "build_meeting_metadata",
+    "build_pre_session_metadata",
     "build_roster",
     "conference_uri",
     "get_lead_time_seconds",

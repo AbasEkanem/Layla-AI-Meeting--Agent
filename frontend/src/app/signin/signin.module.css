@@ -1,0 +1,249 @@
+/* Sign-in — modelled on the reference: a centred glass card on a near-black
+   canvas with a soft violet glow. Light theme gets a clean equivalent. */
+
+.wrap {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  background:
+    radial-gradient(
+      60% 70% at 100% 55%,
+      color-mix(in srgb, var(--accent-c) 14%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      90% 70% at 50% -10%,
+      color-mix(in srgb, var(--accent-c) 7%, transparent),
+      transparent 60%
+    ),
+    var(--bg);
+}
+
+:global(.dark) .wrap {
+  background:
+    radial-gradient(
+      60% 75% at 100% 55%,
+      color-mix(in srgb, var(--accent-c) 16%, transparent),
+      transparent 70%
+    ),
+    #0f0e11;
+}
+
+.card {
+  width: 100%;
+  max-width: 400px;
+  padding: 36px 26px 26px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  box-shadow: 0 24px 60px -24px rgba(20, 19, 40, 0.25);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+:global(.dark) .card {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(12px);
+}
+
+/* The logo is a light mark, so its tile stays dark in both themes. */
+.logoTile {
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  border-radius: 22px;
+  background: #07070a;
+  border: 1px solid color-mix(in srgb, var(--accent-c) 35%, #1c1b2a);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--accent-c) 8%, transparent),
+    0 10px 30px -10px color-mix(in srgb, var(--accent-c) 45%, transparent);
+  margin-bottom: 26px;
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.titleAccent {
+  color: var(--text-dim);
+}
+
+.sub {
+  margin-top: 10px;
+  margin-bottom: 26px;
+  color: var(--text-mute);
+  font-size: var(--text-sm);
+}
+
+.error {
+  width: 100%;
+  margin: -6px 0 18px;
+  padding: var(--space-3) var(--space-4);
+  background: var(--bad-quiet);
+  border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent);
+  border-radius: var(--radius-md);
+  color: var(--bad);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+:global(.dark) .error {
+  color: rgb(254 202 202);
+}
+
+/* -- Google button -------------------------------------------------------- */
+.googleBtn {
+  width: 100%;
+  height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  transition: transform 0.15s ease, border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+:global(.dark) .googleBtn {
+  background: #0a0a0c;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #f4f4f8;
+}
+
+.googleBtn:hover {
+  border-color: var(--accent-c);
+  transform: translateY(-1px);
+}
+
+/* -- OR divider ----------------------------------------------------------- */
+.divider {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 20px 0;
+  color: var(--text-mute);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+:global(.dark) .divider::before,
+:global(.dark) .divider::after {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* -- Email form ----------------------------------------------------------- */
+.emailForm {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.emailInput {
+  width: 100%;
+  height: 46px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+:global(.dark) .emailInput {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+.emailInput::placeholder {
+  color: var(--text-mute);
+}
+
+.emailInput:focus {
+  border-color: var(--accent-c);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-c) 22%, transparent);
+}
+
+.emailBtn {
+  width: 100%;
+  height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-c) 30%, transparent);
+  background: color-mix(in srgb, var(--accent-c) 14%, transparent);
+  color: var(--accent-c);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+:global(.dark) .emailBtn {
+  background: #211c36;
+  border-color: rgba(139, 124, 246, 0.18);
+  color: #c9bfff;
+}
+
+.emailBtn:hover {
+  background: color-mix(in srgb, var(--accent-c) 22%, transparent);
+  transform: translateY(-1px);
+}
+
+:global(.dark) .emailBtn:hover {
+  background: #2a2347;
+}
+
+.emailBtn svg {
+  transition: transform 0.15s ease;
+}
+
+.emailBtn:hover svg {
+  transform: translateX(2px);
+}
+
+/* -- Footnote ------------------------------------------------------------- */
+.secure {
+  margin-top: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-mute);
+  font-size: 11px;
+}
+
+.secure svg {
+  color: var(--ok);
+  flex: none;
+}

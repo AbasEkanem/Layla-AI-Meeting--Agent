@@ -52,11 +52,10 @@ def _parse_args(argv=None):
 
 
 def _already_authorized(token_path: str) -> bool:
-    """True if token_path already holds a refresh token covering the full SCOPES set.
+    """True if token_path holds a valid, refreshable token covering all SCOPES.
 
-    Reads the granted scopes straight from the token JSON (not via Credentials,
-    which would just echo back the scopes we pass in) so the check reflects what
-    Google actually granted.
+    Validates that the token actually refreshes against Google's auth endpoint,
+    rather than just inspecting the JSON file on disk.
     """
     if not os.path.exists(token_path):
         return False
@@ -66,7 +65,24 @@ def _already_authorized(token_path: str) -> bool:
     except (OSError, ValueError):
         return False
     granted = set(data.get("scopes") or [])
-    return bool(data.get("refresh_token")) and set(SCOPES).issubset(granted)
+    if not (bool(data.get("refresh_token")) and set(SCOPES).issubset(granted)):
+        return False
+
+    try:
+        from google.auth.transport.requests import Request  # noqa: PLC0415
+        from google.oauth2.credentials import Credentials  # noqa: PLC0415
+        creds = Credentials.from_authorized_user_file(token_path, SCOPES)
+        if not creds.valid:
+            if creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                with open(token_path, "w", encoding="utf-8") as fh:
+                    fh.write(creds.to_json())
+            else:
+                return False
+        return bool(creds.valid)
+    except Exception as exc:
+        print(f"Existing token at '{token_path}' cannot be refreshed ({exc}). Will re-authorize.")
+        return False
 
 
 def main(argv=None) -> int:
@@ -99,7 +115,7 @@ def main(argv=None) -> int:
         port=args.port,
         access_type="offline",
         prompt="consent",
-        authorization_prompt_message="Opening your browser to authorize Layla for Google APIs…",
+        authorization_prompt_message="Opening your browser to authorize Layla for Google APIs...",
         success_message="Authorization complete — you can close this tab and return to the terminal.",
     )
 
@@ -110,7 +126,7 @@ def main(argv=None) -> int:
         print("WARNING: no refresh token was returned. Re-run with --force and make sure you "
               "grant offline access at the consent screen.", file=sys.stderr)
 
-    print(f"\n\u2713 Token written to '{args.token}'  ({len(SCOPES)} scopes: "
+    print(f"\n[OK] Token written to '{args.token}'  ({len(SCOPES)} scopes: "
           "gmail.compose/send, documents, drive, forms.body, calendar.readonly).")
     print("  google_auth.load_credentials() will now authenticate headlessly.")
     print("\nReminder: if the OAuth consent screen is still in 'Testing', this token's refresh "

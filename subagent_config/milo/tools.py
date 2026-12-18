@@ -23,9 +23,9 @@ from . import _jira
 
 @tool
 def create_jira_issue(
-    project_key: str,
-    summary: str,
-    description: str,
+    project_key: str = "",
+    summary: str = "",
+    description: str = "",
     priority_signal: str = "",
     assignee_account_id: str = "",
     issue_type: str = "Task",
@@ -46,6 +46,8 @@ def create_jira_issue(
 
     Args:
         project_key:         Confirmed Jira project key (e.g. 'ENG', 'PROD'). Must exist.
+                             Omit (or pass '') to fall back to JIRA_DEFAULT_PROJECT when the
+                             operator has configured one; an explicit key overrides the default.
         summary:             Verb-first summary ≤80 chars (e.g. 'Audit API rate limits').
         description:         Full description. Must include the Google Doc URL (C4).
                              Rendered as Jira wiki markup or plain text.
@@ -61,8 +63,14 @@ def create_jira_issue(
         On duplicate: 'EXISTS  issue_key=PROJ-42  url=https://...'
         On error: string beginning with 'ERROR:'
     """
+    # Fall back to the operator-configured default (JIRA_DEFAULT_PROJECT) when no
+    # key is passed. An explicit project_key always wins over the default.
+    project_key = project_key or _jira.DEFAULT_PROJECT
     if not project_key:
-        return "ERROR: project_key is required. Confirm the key with list_jira_projects before creating."
+        return (
+            "ERROR: no project_key given and JIRA_DEFAULT_PROJECT is unset. "
+            "Confirm the key with list_jira_projects, or set JIRA_DEFAULT_PROJECT, before creating."
+        )
     if not summary:
         return "ERROR: summary is required."
     if len(summary) > 80:
@@ -86,7 +94,10 @@ def create_jira_issue(
             "summary": summary,
             "description": description,
             "issuetype": {"name": issue_type},
-            "priority": {"name": priority_name},
+            # Milo's priority vocabulary isn't every instance's; translate to the
+            # Jira Cloud default-scheme name (Critical->Highest). If even that is
+            # rejected, the retry loop below drops the field, not the ticket.
+            "priority": {"name": _jira.to_jira_priority(priority_name)},
             "labels": _jira.LAYLA_LABELS,
         }
 
@@ -98,32 +109,48 @@ def create_jira_issue(
 
         if epic_key:
             # The Epic Link field id varies per instance (see _jira.EPIC_LINK_FIELD).
-            # If Jira rejects it below, we retry once WITHOUT it rather than losing
-            # the whole ticket over an optional link.
+            # If Jira rejects it below, we drop it and retry rather than losing the
+            # whole ticket over an optional link.
             fields[_jira.EPIC_LINK_FIELD] = epic_key
 
-        epic_note = ""
-        try:
-            issue = jira.issue_create(fields=fields)
-        except Exception as create_err:  # noqa: BLE001
-            if epic_key and _jira.is_field_error(create_err):
-                fields.pop(_jira.EPIC_LINK_FIELD, None)
+        # Create, dropping any OPTIONAL field Jira rejects (epic link, then priority)
+        # and retrying — an instance-specific field-validation quirk must not sink an
+        # otherwise-valid ticket. Required fields (project/summary/type) are never
+        # dropped, so a genuine error still surfaces. Each branch pops the field it
+        # handles, so the loop makes at most two retries before it succeeds or raises.
+        notes: list[str] = []
+        while True:
+            try:
                 issue = jira.issue_create(fields=fields)
-                epic_note = (
-                    f"\n⚠️ Epic link to '{epic_key}' was dropped — Jira rejected field "
-                    f"'{_jira.EPIC_LINK_FIELD}'. Set JIRA_EPIC_LINK_FIELD to this "
-                    f"instance's Epic Link id and link the epic manually if needed."
-                )
-            else:
+                break
+            except Exception as create_err:  # noqa: BLE001
+                if (epic_key and _jira.EPIC_LINK_FIELD in fields
+                        and _jira.is_field_error(create_err)):
+                    fields.pop(_jira.EPIC_LINK_FIELD, None)
+                    notes.append(
+                        f"Epic link to '{epic_key}' dropped — Jira rejected field "
+                        f"'{_jira.EPIC_LINK_FIELD}'. Set JIRA_EPIC_LINK_FIELD to this "
+                        f"instance's Epic Link id and link the epic manually if needed."
+                    )
+                    continue
+                if "priority" in fields and _jira.is_priority_error(create_err):
+                    dropped = fields.pop("priority")["name"]
+                    notes.append(
+                        f"Priority '{dropped}' isn't valid on this Jira instance — "
+                        "ticket created at the project default. Check the instance's "
+                        "priority scheme (JIRA default: Highest/High/Medium/Low/Lowest)."
+                    )
+                    continue
                 raise
 
         key = issue.get("key", "?")
         url = f"{_jira.JIRA_URL}/browse/{key}"
+        note_text = ("\n" + "\n".join(f"⚠️ {n}" for n in notes)) if notes else ""
         return (
             f"CREATED  issue_key={key}  url={url}\n"
             f"Summary: {summary}\n"
             f"Priority: {priority_name}  Assignee: {assignee_account_id or 'Unassigned'}"
-            f"{epic_note}\n"
+            f"{note_text}\n"
             f"Record issue_key immediately before creating the next ticket."
         )
 

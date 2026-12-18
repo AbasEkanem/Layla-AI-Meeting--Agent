@@ -11,7 +11,7 @@ load_dotenv()
 # AsyncPostgresSaver + AsyncPostgresStore inside proper async context managers.
 CONN_STRING = os.getenv(
     "POSTGRES_CONN_STRING",
-    ""
+    "postgresql://postgres.kpwijixgomkbexufpgtc:B%3FhnV3%26n3%40%25XP29@aws-1-eu-west-3.pooler.supabase.com:6543/postgres"
 )
 
 # ── Lazy embedding model singleton

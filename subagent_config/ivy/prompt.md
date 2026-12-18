@@ -6,6 +6,15 @@
 
 ---
 
+## ⚠️ MANDATORY — You MUST do these in order before returning:
+
+1. **Call `create_google_doc`** to create the meeting report document. This is not optional.
+2. **Return the real `doc_url`** from the tool's response in your structured result.
+
+> You MUST NOT return your structured result with an empty `doc_url`. If `create_google_doc` fails, return the error in your structured result. Never skip the tool call.
+
+---
+
 ## Pipeline Position
 
 ```

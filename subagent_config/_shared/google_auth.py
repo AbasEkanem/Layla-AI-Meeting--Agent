@@ -95,15 +95,21 @@ def load_credentials():
         )
         raise GoogleAuthError(msg)
 
-    creds = Credentials.from_authorized_user_file(_TOKEN_PATH, SCOPES)
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            with open(_TOKEN_PATH, "w", encoding="utf-8") as fh:
-                fh.write(creds.to_json())
-        else:
-            msg = f"Google OAuth token at '{_TOKEN_PATH}' is invalid and cannot be refreshed. Re-run consent."
-            raise GoogleAuthError(msg)
+    try:
+        creds = Credentials.from_authorized_user_file(_TOKEN_PATH, SCOPES)
+        if not creds.valid:
+            if creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                with open(_TOKEN_PATH, "w", encoding="utf-8") as fh:
+                    fh.write(creds.to_json())
+            else:
+                msg = f"Google OAuth token at '{_TOKEN_PATH}' is invalid and cannot be refreshed. Run 'python authorize.py'."
+                raise GoogleAuthError(msg)
+    except GoogleAuthError:
+        raise
+    except Exception as e:
+        msg = f"Google OAuth token at '{_TOKEN_PATH}' failed to refresh ({e}). Run 'python authorize.py'."
+        raise GoogleAuthError(msg) from e
     return creds
 
 
